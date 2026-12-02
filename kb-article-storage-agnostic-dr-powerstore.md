@@ -35,7 +35,7 @@ Storage-agnostic disaster recovery (DR) separates OpenShift DR orchestration fro
 
 This article describes how to configure storage-agnostic DR for stateful OCP workloads whose persistent volumes are on Dell PowerStore block storage, by using the CSI-Addons `VolumeGroupReplication` APIs. The OpenShift Data Foundation (ODF) storage stack, a `StorageCluster` resource, and Ceph are **not** required on the hub or the managed clusters.
 
-After you create a `DRPlacementControl` (DRPC), Ramen selects the PVCs by using the DRPC `pvcSelector`, selects the matching `VolumeGroupReplicationClass` by using the storage class provisioner, labels, and `schedulingInterval`, labels the PVCs with `ramendr.openshift.io/consistency-group`, and creates a `VolumeGroupReplication` resource in the application namespace. You are responsible for creating and labeling the storage class and the replication class. Do not create `VolumeGroupReplication` or `VolumeGroupReplicationContent` resources manually.
+After you create a `DRPlacementControl` (DRPC), Ramen selects the PVCs by using the DRPC `pvcSelector`, selects the matching `VolumeGroupReplicationClass` by using the storage class provisioner, labels, and `schedulingInterval`, labels the PVCs with `ramendr.openshift.io/consistency-group`, and creates a `VolumeGroupReplication` resource in the application namespace. You are responsible for creating and labeling the storage class and the replication class. Do not create `VolumeGroupReplication` or `VolumeGroupReplicationContent` resources manually: manually created resources do not include the ownership labels and annotations that OpenShift DR sets on the resources it creates, so OpenShift DR cannot manage them correctly, for example their replication state is not updated during failover and relocation. Manually created group resources are untested and unsupported in this Technology Preview.
 
 > **Important**: Do not enable Dell CSM-DR and CSI-Addons replication for the same PowerStore CSI driver. They manage different replication APIs and can conflict.
 
@@ -388,7 +388,7 @@ If the credential secrets do not appear in `openshift-dr-system`, enable the gov
 
    Without this annotation, the DRPC reports `Available=False` with the message `placement <placement-name> must be disabled in order for Ramen to be the scheduler`.
 
-2. Ensure every PVC that must be replicated uses the `powerstore-block` storage class, uses a supported PowerStore block volume, and has a label that matches the DRPC `pvcSelector`, for example `app: my-app`.
+2. Ensure every PVC that must be replicated uses the `powerstore-block` storage class and has a label that matches the DRPC `pvcSelector`, for example `app: my-app`.
 
 3. Create the DRPC on the hub cluster:
 
@@ -433,7 +433,11 @@ If the credential secrets do not appear in `openshift-dr-system`, enable the gov
 
 ### 9. Perform DR operations
 
-Planned relocation to managed cluster B:
+You trigger failover and relocation by updating the `spec.action` and `spec.failoverCluster` fields of the DRPC on the hub cluster. The required field values are the same whether you update the DRPC from the OpenShift console or from the CLI.
+
+To update the DRPC from the OpenShift console, log in to the console of the hub cluster, navigate to **Operators → Custom Resource Definitions**, click **DRPlacementControl**, click the **Instances** tab, select the `<application-namespace>` project, click `my-app-drpc`, click the **YAML** tab, update `spec.action` and `spec.failoverCluster` with the values shown in the following procedures, and click **Save**.
+
+Planned relocation to managed cluster B (`spec.action: Relocate`, `spec.failoverCluster: <managed-cluster-b>`):
 
 ```shell
 oc --context <hub-cluster> -n <application-namespace> patch drpc my-app-drpc \
@@ -441,7 +445,9 @@ oc --context <hub-cluster> -n <application-namespace> patch drpc my-app-drpc \
   -p '{"spec":{"action":"Relocate","failoverCluster":"<managed-cluster-b>"}}'
 ```
 
-Unplanned failover (use only when managed cluster A or its PowerStore array is unavailable; data written after the last successful synchronization can be lost):
+During relocation, OpenShift DR stops the application, performs a final synchronization, makes the source volumes secondary, promotes the target volume group, and starts the application on managed cluster B. The replication direction reverses.
+
+Unplanned failover (`spec.action: Failover`, `spec.failoverCluster: <managed-cluster-b>`). Use only when managed cluster A or its PowerStore array is unavailable; data written after the last successful synchronization can be lost:
 
 ```shell
 oc --context <hub-cluster> -n <application-namespace> patch drpc my-app-drpc \
@@ -451,11 +457,20 @@ oc --context <hub-cluster> -n <application-namespace> patch drpc my-app-drpc \
 
 After a failover, return to the original cluster with a planned relocation in the opposite direction (`action: Relocate`, `failoverCluster: <managed-cluster-a>`).
 
+Monitor the operation and confirm completion:
+
+```shell
+oc --context <hub-cluster> -n <application-namespace> get drpc my-app-drpc -o wide
+oc --context <hub-cluster> -n <application-namespace> describe drpc my-app-drpc
+```
+
+An operation is complete when the `CURRENTSTATE` column reports the result of the action, for example `Relocated` or `FailedOver`, and the `PROGRESSION` column reports `Completed`. Confirm that the `PEER READY` column reports `True` before starting a relocation. In this release, the console topology tab does not show PowerStore clusters or their replication relationships; use the DRPC status, the verification commands in this article, and PowerStore Manager to monitor DR operations.
+
 ## Diagnostic steps
 
 ### The S3 credential secrets do not appear on the managed clusters
 
-The DR hub operator distributes the S3 credentials as RHACM governance policies, which are processed by the `config-policy-controller` add-on on each managed cluster. If the managed clusters were imported by using the command line, this add-on is not enabled by default: the `ramen-s3-secret-*` and `vramen-s3-secret-*` policies in the `openshift-operators` namespace on the hub remain without a compliance state, and the doc verification command shows no Ramen secrets in `openshift-dr-system`.
+The DR hub operator distributes the S3 credentials as RHACM governance policies, which are processed by the `config-policy-controller` add-on on each managed cluster. If the managed clusters were imported by using the command line, this add-on is not enabled by default: the `ramen-s3-secret-*` and `vramen-s3-secret-*` policies in the `openshift-operators` namespace on the hub remain without a compliance state, and the verification commands show no Ramen secrets in `openshift-dr-system`.
 
 Enable the policy controller add-on on each managed cluster by creating a `KlusterletAddonConfig` resource on the hub cluster:
 
@@ -523,7 +538,7 @@ The operator starts on the next restart and reconciles the `DRClusterConfig` res
 
    ```shell
    oc --context <managed-cluster-a> -n <application-namespace> describe vgr <vgr-name>
-   oc -n csi-addons-system logs deploy/csi-addons-controller-manager
+   oc --context <managed-cluster-a> -n openshift-storage logs deploy/csi-addons-controller-manager
    ```
 
 2. Inspect the PowerStore CSI controller logs:
@@ -537,11 +552,17 @@ The operator starts on the next restart and reconciles the `DRClusterConfig` res
 
 ### Replication parameters are rejected
 
+Parameters are validated by the CSI-Addons controller and the PowerStore CSI driver when the `VolumeGroupReplication` resource is reconciled on the managed cluster; the failure is not reported by the DR cluster operator. The `VolumeGroupReplication` does not reach the `primary` state and reports the failure in its conditions and events (`oc describe vgr`), the CSI-Addons controller logs show the failed calls to the driver (`oc -n openshift-storage logs deploy/csi-addons-controller-manager`), and the `csi-addons` sidecar in the PowerStore CSI controller pod shows the PowerStore API errors (`oc -n powerstore logs deploy/<powerstore-controller-deployment> -c csi-addons`). On the hub cluster, the DRPC does not report the application as available while the `VolumeGroupReplication` cannot become `primary`.
+
+Common causes:
+
 - `replication.storage.dell.com/replicationMode` is not `ASYNC`.
 - `replication.storage.dell.com/rpo` is `Zero`, which is synchronous-only and unsupported in this preview.
 - `sourceArray` or `targetArray` does not match a global ID in the PowerStore CSI array secret.
 - `remoteSystem` is not the remote-system name configured in PowerStore Manager.
 - The RPO value is not supported by the PowerStore array.
+
+Because `spec.provisioner` and `spec.parameters` are immutable, correct a rejected parameter by creating a new `VolumeGroupReplicationClass` with the corrected values and updating the storage-class labels and DR policy as needed.
 
 ### Old-site PVs are stuck deleting after failover
 
