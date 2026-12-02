@@ -25,7 +25,7 @@ Storage-agnostic DR separates OpenShift DR orchestration from any specific stora
 Storage-agnostic DR on Dell PowerStore uses the following components:
 
 - **Red Hat Advanced Cluster Management (RHACM):** manages the hub and the two managed OpenShift clusters.
-- **OpenShift DR / Ramen:** creates and manages `DRPolicy`, `DRPlacementControl`, and `VolumeReplicationGroup` resources. There is a hub DR operator and each managed cluster also runs a cluster DR operator.
+- **OpenShift DR:** creates and manages `DRPolicy`, `DRPlacementControl`, and `VolumeReplicationGroup` resources. There is a hub DR operator and each managed cluster also runs a cluster DR operator.
 - **CSI-Addons controller:** provides the cluster-side `VolumeGroupReplicationClass`, `VolumeGroupReplication`, and `VolumeGroupReplicationContent` APIs.
 - **OpenShift API for Data Protection / OADP:** backs up and restores Kubernetes objects of interest for Virtual Machines.
 - **Dell CSI Driver for PowerStore 1.19.0 or later:** exposes PowerStore volume and volume-group replication operations through CSI-Addons.
@@ -38,7 +38,7 @@ This implementation uses one hub cluster and two managed clusters. Each managed 
 ```
                 +------------------------+
                 |       RHACM hub        |
-                |  OpenShift DR / Ramen  |
+                |      OpenShift DR      |
                 +-----------+------------+
                             |
               +-------------+-------------+
@@ -69,7 +69,7 @@ Replication flows in one direction at a time. When you fail over or relocate the
 >
 > Do not create `VolumeGroupReplication` or `VolumeGroupReplicationContent` resources manually. OpenShift DR identifies the resources that it manages by the ownership labels and annotations that it sets when it creates them. Manually created resources do not include these markings, which prevents OpenShift DR from managing them correctly; for example, their replication state is not updated during failover and relocation. Manually created group resources are untested and unsupported in this Technology Preview.
 
-After you create a `DRPlacementControl` object, Ramen does the following actions:
+After you create a `DRPlacementControl` object, OpenShift DR does the following actions:
 
 1. Selects PVCs that match the `pvcSelector` criteria defined in `DRPlacementControl`.
 2. Selects the matching `VolumeGroupReplicationClass` by using the storage class provisioner, labels, and `schedulingInterval`.
@@ -697,7 +697,7 @@ Each managed cluster uses the bucket that is configured in its own S3 profile. T
 
 > **Note**
 >
-> Do not set a namespace in `s3SecretRef`. Ramen resolves the secret in the namespace of the DR hub Operator on the hub cluster, and in `openshift-dr-system` on the managed clusters. When the DR policy is created, the DR hub Operator copies the credentials to the managed clusters automatically.
+> Do not set a namespace in `s3SecretRef`. OpenShift DR resolves the secret in the namespace of the DR hub Operator on the hub cluster, and in `openshift-dr-system` on the managed clusters. When the DR policy is created, the DR hub Operator copies the credentials to the managed clusters automatically.
 
 Restart the DR hub Operator to apply the configuration change:
 
