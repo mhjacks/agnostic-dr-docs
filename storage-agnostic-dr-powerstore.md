@@ -944,9 +944,41 @@ Also verify that the corresponding destination volume group exists on PowerStore
 
 ## Performing DR operations {#perform-dr}
 
-You trigger failover and relocation by updating the `spec.action` and `spec.failoverCluster` fields of the `DRPlacementControl` (DRPC) resource on the hub cluster. You can update the DRPC from the OpenShift console or from the CLI by patching the object. The required field values are the same in either method.
+You trigger failover and relocation by updating the `spec.action` and `spec.failoverCluster` fields of the `DRPlacementControl` (DRPC) resource on the hub cluster. You can update the DRPC from the OpenShift console or from the CLI by patching the object. In the console, use the disaster recovery controls in the **Data services** tab, or edit the DRPC in the `DRPlacementControl` custom-resource view. The required field values are the same in each method. Instructions on the CLI method for performing DR operations are contained in each of the operational sections below.
 
-To update the DRPC from the OpenShift console:
+### Using the disaster recovery controls in the Data services tab {#perform-dr-console-controls}
+
+The DF Multicluster Orchestrator Operator that you installed on the hub cluster adds a **Disaster recovery** page to the **Data services** section of the hub console. The page lists the applications that are protected by DRPC resources on the hub cluster and their DR status, and provides the controls for triggering failover and relocation. When you start an operation from this page, the console sets the `spec.action` and `spec.failoverCluster` fields of the DRPC on your behalf, with the values that you select in the dialog.
+
+> **Note**
+>
+> In this Technology Preview, the **Topology** tab of this page does not show PowerStore clusters or their replication relationships, even when the PowerStore arrays and group replication are correctly configured. Use the DRPC status and the verification commands in this guide to monitor DR operations. For more information, see [Console topology view does not show PowerStore clusters](#troubleshoot-console-topology).
+
+To fail over or relocate the application from the console:
+
+1. Log in to the OpenShift console of the hub cluster, and switch to the **Fleet Management** perspective.
+2. Navigate to **Data services → Disaster recovery → Protected applications**.
+3. Click the **Actions** menu (⋮) at the end of the row for the application, and click **Failover** or **Relocate**.
+4. In the dialog that opens, verify the following details:
+   - **Policy** is the DR policy that protects the application, for example `powerstore-async-policy`.
+   - **Target cluster** is the cluster that the application must fail over or relocate to, as specified for each operation in the following sections.
+   - For an application that is deployed by an RHACM subscription, the subscription group that the operation applies to. For an application that is deployed by a GitOps ApplicationSet, the ApplicationSet resource.
+5. Check the readiness status of the target cluster:
+   - If the status is **Ready**, the target cluster is prepared for the operation, and you can continue.
+   - If the status is **Not ready** or **Unknown**, wait until the status changes to **Ready** before you continue. For a relocation, this readiness check is the console equivalent of confirming that the `PEER READY` column of the DRPC reports `True`, as described in [Monitoring DR operations](#perform-dr-monitoring).
+6. Click **Initiate**.
+
+The operation starts when you click **Initiate**. Its progress is shown for the application on the same page; do not start another operation for the same application until the current operation completes. You can also monitor the operation with the DRPC status commands that are shown in [Monitoring DR operations](#perform-dr-monitoring).
+
+You can also start these operations from the **Applications** page of the RHACM console: navigate to **Applications**, and click the **Actions** menu (⋮) at the end of the application row to select **Failover** or **Relocate**. The dialog is the same as the one on the **Protected applications** tab.
+
+> **Note**
+>
+> This guide covers only the **Failover** and **Relocate** controls. The page also includes controls for enrolling an application in DR protection and for removing DR protection, which are not covered in this guide.
+
+### Editing the DRPC in the custom-resource view {#perform-dr-crd-view}
+
+To update the DRPC from the OpenShift console by editing the resource directly:
 
 1. Log in to the OpenShift console of the hub cluster.
 2. Navigate to **Operators → Custom Resource Definitions**, and click **DRPlacementControl**.
@@ -954,9 +986,9 @@ To update the DRPC from the OpenShift console:
 4. Click `my-app-drpc`, and then click the **YAML** tab.
 5. Update the `spec.action` and `spec.failoverCluster` fields with the values that are shown in the following sections, and click **Save**.
 
-To update the DRPC from the CLI, apply the patch command that is shown in each of the following sections.
+### Monitoring DR operations {#perform-dr-monitoring}
 
-Monitor the operation on the hub cluster:
+To monitor the operation on the hub cluster via the CLI:
 
 ```shell
 oc --context <hub-cluster> -n <application-namespace> get drpc my-app-drpc -o wide
@@ -964,10 +996,6 @@ oc --context <hub-cluster> -n <application-namespace> describe drpc my-app-drpc
 ```
 
 An operation is complete when the `CURRENTSTATE` column reports the result of the action, for example `Relocated` or `FailedOver`, and the `PROGRESSION` column reports `Completed`. Before you start a relocation, confirm that the `PEER READY` column reports `True`. To watch the DRPC continuously while an operation is in progress, add the `-w` flag to the `get` command.
-
-> **Note**
->
-> In this Technology Preview, the console topology view does not show PowerStore clusters or their replication relationships, even when the arrays and the group replication are correctly configured. Use the DRPC status and the verification commands in this guide to monitor DR operations. For more information, see [Console topology view does not show PowerStore clusters](#troubleshoot-console-topology).
 
 ### Planned relocation {#perform-dr-planned-relocation}
 
@@ -1183,7 +1211,7 @@ The deletion retries stop, and both array copies are preserved. OpenShift DR doe
 
 This is a known limitation in this Technology Preview.
 
-The console UI topology tab does not show PowerStore clusters or their replication relationships, even when the PowerStore arrays and group replication are correctly configured. The absence of the arrays in the topology view does not indicate a configuration problem, and DR operations are not affected: the DRPC status on the hub cluster reflects failover and relocation, and replication health is reported by the `VolumeGroupReplication` status on the managed clusters.
+The **Topology** tab of the **Disaster recovery** page in the **Data services** section of the hub console does not show PowerStore clusters or their replication relationships, even when the PowerStore arrays and group replication are correctly configured. The absence of the arrays in the topology view does not indicate a configuration problem, and DR operations are not affected: the DRPC status on the hub cluster reflects failover and relocation, and replication health is reported by the `VolumeGroupReplication` status on the managed clusters.
 
 To validate the storage topology and the replication state, use:
 

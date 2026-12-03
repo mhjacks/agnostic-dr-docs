@@ -435,7 +435,9 @@ If the credential secrets do not appear in `openshift-dr-system`, enable the gov
 
 You trigger failover and relocation by updating the `spec.action` and `spec.failoverCluster` fields of the DRPC on the hub cluster. The required field values are the same whether you update the DRPC from the OpenShift console or from the CLI.
 
-To update the DRPC from the OpenShift console, log in to the console of the hub cluster, navigate to **Operators → Custom Resource Definitions**, click **DRPlacementControl**, click the **Instances** tab, select the `<application-namespace>` project, click `my-app-drpc`, click the **YAML** tab, update `spec.action` and `spec.failoverCluster` with the values shown in the following procedures, and click **Save**.
+To trigger the operation from the console, use the disaster recovery controls in the **Data services** tab. Log in to the console of the hub cluster, switch to the **Fleet Management** perspective, and navigate to **Data services → Disaster recovery → Protected applications**. Click the **Actions** menu (⋮) at the end of the application row and click **Failover** or **Relocate**. In the dialog, verify the policy, the target cluster, and, for subscription-based applications, the subscription group; confirm that the readiness status is **Ready**; and click **Initiate**. These controls set `spec.action` and `spec.failoverCluster` on the DRPC for you, and the progress of the operation is shown on the same page. The same controls are available from the **Applications** page of the RHACM console. This article covers only the failover and relocation controls; the enrollment and removal controls are not covered.
+
+To update the DRPC from the OpenShift console by editing the resource directly, navigate to **Operators → Custom Resource Definitions**, click **DRPlacementControl**, click the **Instances** tab, select the `<application-namespace>` project, click `my-app-drpc`, click the **YAML** tab, update `spec.action` and `spec.failoverCluster` with the values shown in the following procedures, and click **Save**.
 
 Planned relocation to managed cluster B (`spec.action: Relocate`, `spec.failoverCluster: <managed-cluster-b>`):
 
@@ -464,7 +466,7 @@ oc --context <hub-cluster> -n <application-namespace> get drpc my-app-drpc -o wi
 oc --context <hub-cluster> -n <application-namespace> describe drpc my-app-drpc
 ```
 
-An operation is complete when the `CURRENTSTATE` column reports the result of the action, for example `Relocated` or `FailedOver`, and the `PROGRESSION` column reports `Completed`. Confirm that the `PEER READY` column reports `True` before starting a relocation. In this release, the console topology tab does not show PowerStore clusters or their replication relationships; use the DRPC status, the verification commands in this article, and PowerStore Manager to monitor DR operations.
+An operation is complete when the `CURRENTSTATE` column reports the result of the action, for example `Relocated` or `FailedOver`, and the `PROGRESSION` column reports `Completed`. Confirm that the `PEER READY` column reports `True` before starting a relocation. In this release, the **Topology** tab of the **Data services → Disaster recovery** page does not show PowerStore clusters or their replication relationships; use the DRPC status, the verification commands in this article, and PowerStore Manager to monitor DR operations.
 
 ## Diagnostic steps
 
