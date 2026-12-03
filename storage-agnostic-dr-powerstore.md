@@ -747,8 +747,13 @@ oc --context <hub-cluster> apply -f drclusters.yaml
 
 ### Enabling governance policy distribution on CLI-imported managed clusters {#s3-storage-enable-policy-controller}
 
-The DR hub Operator distributes the S3 credentials to the managed clusters as Red Hat Advanced Cluster Management governance policies, which are processed by the `config-policy-controller` add-on on each managed cluster. If you imported the managed clusters by using the command line, this add-on is not enabled by default. In that case, the credential secrets never appear in `openshift-dr-system`, and the `ramen-s3-secret-*` and `vramen-s3-secret-*` policies that the DR hub Operator creates in the `openshift-operators` namespace on the hub remain without a compliance state.
+The DR hub Operator distributes the S3 credentials to the managed clusters as Red Hat Advanced Cluster Management governance policies. The `config-policy-controller` add-on on each managed cluster then processes the credentials.
 
+When you use the CLI to import your managed clusters, the `config-policy-controller` add-on is not enabled by default. In this case, the policy controller add-on is not present to process the credentials, so the policies created on the hub cluster cannot be compliant.
+
+If you imported your managed clusters using the CLI, then you must enable the policy controller add-on on each managed cluster before you create a DR policy.
+
+To enable the add-on, create a `KlusterletAddonConfig` resource on the hub cluster:
 If this applies to your managed clusters, enable the policy controller add-on on each of them before you create the DR policy. Create a `KlusterletAddonConfig` resource on the hub cluster:
 
 ```yaml
