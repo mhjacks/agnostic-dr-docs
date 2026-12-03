@@ -435,7 +435,7 @@ If the credential secrets do not appear in `openshift-dr-system`, enable the gov
 
 You trigger failover and relocation by updating the `spec.action` and `spec.failoverCluster` fields of the DRPC on the hub cluster. The required field values are the same whether you update the DRPC from the OpenShift console or from the CLI.
 
-To trigger the operation from the console, use the disaster recovery controls in the **Data services** tab. Log in to the console of the hub cluster, switch to the **Fleet Management** perspective, and navigate to **Data services → Disaster recovery → Protected applications**. Click the **Actions** menu (⋮) at the end of the application row and click **Failover** or **Relocate**. In the dialog, verify the policy, the target cluster, and, for subscription-based applications, the subscription group; confirm that the readiness status is **Ready**; and click **Initiate**. These controls set `spec.action` and `spec.failoverCluster` on the DRPC for you, and the progress of the operation is shown on the same page. The same controls are available from the **Applications** page of the RHACM console. This article covers only the failover and relocation controls; the enrollment and removal controls are not covered.
+To trigger the operation from the console, use the disaster recovery controls in the **Data services** tab, which the DF Multicluster Orchestrator operator adds to the hub console. Log in to the console of the hub cluster, switch to the **Fleet Management** perspective, and navigate to **Data services → Disaster recovery → Protected applications**. Click the **Actions** menu (⋮) at the end of the application row and click **Failover** or **Relocate**. In the dialog, verify the policy, the target cluster, and the subscription group or ApplicationSet resource that the operation applies to; confirm that the readiness status is **Ready**; and click **Initiate**. These controls set `spec.action` and `spec.failoverCluster` on the DRPC for you, and the progress of the operation is shown on the same page. The same controls are available from the **Applications** page of the RHACM console. This article covers only the failover and relocation controls; the enrollment and removal controls are not covered.
 
 To update the DRPC from the OpenShift console by editing the resource directly, navigate to **Operators → Custom Resource Definitions**, click **DRPlacementControl**, click the **Instances** tab, select the `<application-namespace>` project, click `my-app-drpc`, click the **YAML** tab, update `spec.action` and `spec.failoverCluster` with the values shown in the following procedures, and click **Save**.
 
@@ -466,7 +466,7 @@ oc --context <hub-cluster> -n <application-namespace> get drpc my-app-drpc -o wi
 oc --context <hub-cluster> -n <application-namespace> describe drpc my-app-drpc
 ```
 
-An operation is complete when the `CURRENTSTATE` column reports the result of the action, for example `Relocated` or `FailedOver`, and the `PROGRESSION` column reports `Completed`. Confirm that the `PEER READY` column reports `True` before starting a relocation. In this release, the **Topology** tab of the **Data services → Disaster recovery** page does not show PowerStore clusters or their replication relationships; use the DRPC status, the verification commands in this article, and PowerStore Manager to monitor DR operations.
+An operation is complete when the `CURRENTSTATE` column reports the result of the action, for example `Relocated` or `FailedOver`, and the `PROGRESSION` column reports `Completed`. Do not start another operation for the same application until the current operation completes. Confirm that the `PEER READY` column reports `True` before starting a relocation. In this release, the **Topology** tab of the **Data services → Disaster recovery** page does not show PowerStore clusters or their replication relationships; use the DRPC status, the verification commands in this article, and PowerStore Manager to monitor DR operations.
 
 ## Diagnostic steps
 
@@ -593,7 +593,7 @@ Keep the reclaim policy set to `Retain` while the old-site volumes are still the
   oc --context <managed-cluster-b> -n openshift-dr-system rollout restart deployment/ramen-dr-cluster-operator
   ```
 
-- In this release, the console UI topology tab does not show PowerStore clusters or their replication relationships. Use the verification commands in this article and PowerStore Manager to validate the storage topology.
+- In this release, the **Topology** tab of the **Data services → Disaster recovery** page in the hub console does not show PowerStore clusters or their replication relationships. Use the verification commands in this article and PowerStore Manager to validate the storage topology.
 - A bucket can be shared by multiple DR-protected applications in the same hub cluster. Do not use the same bucket for more than one hub cluster.
 - Red Hat OpenShift Data Foundation 4.22 disaster recovery guide: https://docs.redhat.com/en/documentation/red_hat_openshift_data_foundation/4.22/html/configuring_openshift_data_foundation_disaster_recovery_for_openshift_workloads/index/
 - Dell PowerStore CSI Operator installation on OpenShift: https://dell.github.io/csm-docs/docs/getting-started/installation/openshift/powerstore/csmoperator/
