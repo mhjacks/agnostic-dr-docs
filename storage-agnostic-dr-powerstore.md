@@ -69,14 +69,7 @@ Replication flows in one direction at a time. When you fail over or relocate the
 >
 > Do not create `VolumeGroupReplication` or `VolumeGroupReplicationContent` resources manually. OpenShift DR identifies the resources that it manages by the ownership labels and annotations that it sets when it creates them. Manually created resources do not include these markings, which prevents OpenShift DR from managing them correctly; for example, their replication state is not updated during failover and relocation. Manually created group resources are untested and unsupported in this Technology Preview.
 
-After you create a `DRPlacementControl` object, OpenShift DR does the following actions:
-
-1. Selects PVCs that match the `pvcSelector` criteria defined in `DRPlacementControl`.
-2. Selects the matching `VolumeGroupReplicationClass` by using the storage class provisioner, labels, and `schedulingInterval`.
-3. Labels the selected PVCs with `ramendr.openshift.io/consistency-group`.
-4. Creates a `VolumeGroupReplication` resource in the application namespace.
-5. Directs the CSI-Addons controller and PowerStore CSI driver to create the PowerStore volume group, protection policy, replication rule, and replication session.
-6. Changes the replication state during failover and relocation.
+After you create a `DRPlacementControl` (DRPC), OpenShift DR selects the PVCs by using the DRPC `pvcSelector`, selects the matching `VolumeGroupReplicationClass` by using the storage class provisioner, labels, and `schedulingInterval`, labels the PVCs with `ramendr.openshift.io/consistency-group`, and creates a `VolumeGroupReplication` resource in the application namespace. You are responsible for creating and labeling the storage class and the replication class. Do not create `VolumeGroupReplication` or `VolumeGroupReplicationContent` resources manually: manually created resources do not include the ownership labels and annotations that OpenShift DR sets on the resources it creates, so OpenShift DR cannot manage them correctly, for example their replication state is not updated during failover and relocation. Manually created group resources are untested and unsupported in this Technology Preview.
 
 > **Important**
 > 
