@@ -10,7 +10,7 @@ This guide describes how to configure storage-agnostic disaster recovery (DR) fo
 > * Asynchronous replication with a non-zero recovery point objective (RPO).
 > * Two managed OpenShift clusters and one Red Hat Advanced Cluster Management (RHACM) hub cluster.
 > * Only `VolumeGroupReplicationClass` is supported for Dell PowerStore; `VolumeReplicationClass` has a known issue.
-> * After a failover, deleting workload PVCs on the cluster that previously hosted the application can leave its PVs stuck in a delete retry loop while the volumes are still the replication destination. See [Old-site PVs are stuck deleting after failover](#old-site-pvs-are-stuck-deleting-after-failover).
+> * After a failover, deleting workload PVCs on the cluster that previously hosted the application can leave its PVs stuck in a delete retry loop while the volumes are still the replication destination. See [Old-site PVs are stuck deleting after failover](#troubleshoot-pv-stuck-deleting).
 >
 > It does not include PowerStore Metro or synchronous replication, Dell CSM-DR, or `DellCSIReplicationGroup` workflows.
 
@@ -25,7 +25,7 @@ Storage-agnostic DR separates OpenShift DR orchestration from any specific stora
 Storage-agnostic DR on Dell PowerStore uses the following components:
 
 - **Red Hat Advanced Cluster Management (RHACM):** manages the hub and the two managed OpenShift clusters.
-- **OpenShift DR / Ramen:** creates and manages `DRPolicy`, `DRPlacementControl`, and `VolumeReplicationGroup` resources. There is a hub DR operator and each managed cluster also runs a cluster DR operator.
+- **OpenShift DR:** creates and manages `DRPolicy`, `DRPlacementControl`, and `VolumeReplicationGroup` resources. There is a hub DR operator and each managed cluster also runs a cluster DR operator.
 - **CSI-Addons controller:** provides the cluster-side `VolumeGroupReplicationClass`, `VolumeGroupReplication`, and `VolumeGroupReplicationContent` APIs.
 - **OpenShift API for Data Protection / OADP:** backs up and restores Kubernetes objects of interest for Virtual Machines.
 - **Dell CSI Driver for PowerStore 1.19.0 or later:** exposes PowerStore volume and volume-group replication operations through CSI-Addons.
@@ -33,12 +33,12 @@ Storage-agnostic DR on Dell PowerStore uses the following components:
 
 ### Deployment topology {#deployment-topology}
 
-This implementation uses one hub cluster and two managed clusters. Each managed cluster has its own persistent storage backed by a Dell PowerStore volume group. Content is replicated asynchronously between a source volume group (PowerStore A) and a target volume group (PowerStore B), as shown in the following diagram:
+This implementation uses one hub cluster and two managed clusters. Each managed cluster has its own persistent storage backed by a Dell PowerStore volume group. Content is replicated asynchronously from a source volume group (PowerStore A) to a target volume group (PowerStore B), as shown in the following diagram:
 
 ```
                 +------------------------+
                 |       RHACM hub        |
-                |  OpenShift DR / Ramen  |
+                |      OpenShift DR      |
                 +-----------+------------+
                             |
               +-------------+-------------+
@@ -57,22 +57,19 @@ This implementation uses one hub cluster and two managed clusters. Each managed 
       +---------------+         +---------------+
 ```
 
+Replication flows in one direction at a time. When you fail over or relocate the application, OpenShift DR reverses the direction: the array at the new active site becomes the replication source, and the previously active array becomes the replication destination.
+
 > **Important**
 >
-> In this Technology Preview, the console UI topology tab does not show PowerStore clusters or their replication relationships, even when the PowerStore arrays and group replication are correctly configured. Use the verification commands in this guide and PowerStore Manager to validate the storage topology.
+> In this Technology Preview, the console UI topology tab does not show PowerStore clusters or their replication relationships, even when the PowerStore arrays and group replication are correctly configured. Use the verification commands in this guide and PowerStore Manager to validate the storage topology. For more information, see [Console topology view does not show PowerStore clusters](#troubleshoot-console-topology).
 
 ### What OpenShift DR creates {#what-openshift-dr-creates}
 
-Do not create `VolumeGroupReplication` or `VolumeGroupReplicationContent` resources manually.
+> **Important**
+>
+> Do not create `VolumeGroupReplication` or `VolumeGroupReplicationContent` resources manually. OpenShift DR identifies the resources that it manages by the ownership labels and annotations that it sets when it creates them. Manually created resources do not include these markings, which prevents OpenShift DR from managing them correctly; for example, their replication state is not updated during failover and relocation. Manually created group resources are untested and unsupported in this Technology Preview.
 
-After you create a `DRPlacementControl` object, Ramen does the following actions:
-
-1. Selects PVCs that match the `pvcSelector` criteria defined in `DRPlacementControl`.
-2. Selects the matching `VolumeGroupReplicationClass` by using the storage class provisioner, labels, and `schedulingInterval`.
-3. Labels the selected PVCs with `ramendr.openshift.io/consistency-group`.
-4. Creates a `VolumeGroupReplication` resource in the application namespace.
-5. Directs the CSI-Addons controller and PowerStore CSI driver to create the PowerStore volume group, protection policy, replication rule, and replication session.
-6. Changes the replication state during failover and relocation.
+After you create a `DRPlacementControl` (DRPC), OpenShift DR selects the PVCs by using the DRPC `pvcSelector`, selects the matching `VolumeGroupReplicationClass` by using the storage class provisioner, labels, and `schedulingInterval`, labels the PVCs with `ramendr.openshift.io/consistency-group`, and creates a `VolumeGroupReplication` resource in the application namespace. You are responsible for creating and labeling the storage class and the replication class. Do not create `VolumeGroupReplication` or `VolumeGroupReplicationContent` resources manually: manually created resources do not include the ownership labels and annotations that OpenShift DR sets on the resources it creates, so OpenShift DR cannot manage them correctly, for example their replication state is not updated during failover and relocation. Manually created group resources are untested and unsupported in this Technology Preview.
 
 > **Important**
 > 
@@ -81,7 +78,7 @@ After you create a `DRPlacementControl` object, Ramen does the following actions
 ## Prerequisites {#prereqs}
 
 - You have installed and configured an RHACM hub cluster that manages two OpenShift Container Platform clusters.
-- You have installed the DF Multicluster Orchestrator Operator on the hub cluster. This provides the DR orchestrator on the hub cluster. See [Installing the DF Multicluster Orchestrator on the hub cluster](#installing-the-df-multicluster-orchestrator-on-the-hub-cluster) for instructions.  <!-- If we have included the procedure for this, it's part of the procedure, not a prerequisite. -->
+- You have installed the DF Multicluster Orchestrator Operator on the hub cluster. This provides the DR orchestrator on the hub cluster. See [Installing the DF Multicluster Orchestrator on the hub cluster](#installing-df-mc-orchestrator-on-hub-cluster) for instructions.  <!-- If we have included the procedure for this, it's part of the procedure, not a prerequisite. -->
 - You have installed the CSI-Addons Operator on both managed clusters. See [Installing the CSI-Addons Operator](#installing-the-csi-addons-operator) for instructions.  <!-- If we have included the procedure for this, it's part of the procedure, not a prerequisite. -->
 - You have **not** installed OpenShift Data Foundation (ODF), a `StorageCluster`, or Ceph on the hub or the managed clusters.
 - You have installed the Dell CSI Driver for PowerStore version 1.19.0 or later on both managed clusters.
@@ -89,7 +86,7 @@ After you create a `DRPlacementControl` object, Ramen does the following actions
 - PowerStore management and replication networks are healthy and the remote-system data connection state is `Complete`.
 - All worker nodes that run protected workloads have the required PowerStore FC, iSCSI, or NVMe/TCP connectivity.
 - You have planned an asynchronous Recovery Point Objective (RPO). This guide uses a five-minute RPO.
-- You have provided an S3-compatible object store for OpenShift DR metadata, and configured the required S3 profiles. See [Configuring S3 profiles for user-provided S3 storage](#configuring-s3-profiles-for-user-provided-s3-storage). For the GitOps setup, see the Red Hat DR guide. <!-- link? -->
+- You have provided an S3-compatible object store for OpenShift DR metadata, and configured the required S3 profiles. See [Configuring S3 profiles for user-provided S3 storage](#s3-storage). For the GitOps setup, see the Red Hat DR guide. <!-- link? -->
 
 > **Warning**
 >
@@ -153,6 +150,10 @@ oc --context <managed-cluster-b> -n powerstore get pods
 ```
 
 Each controller pod must include a ready `csi-addons` container.
+
+> **Note**
+>
+> The `csi-addons` container in the driver pods is a sidecar that the Dell driver deployment includes when CSI-Addons replication is enabled. It is installed with the Dell CSI Driver, not by the CSI-Addons Operator. The CSI-Addons Operator, which is installed later in this guide, runs the cluster-side controller that watches the `VolumeGroupReplication` resources and calls this sidecar. See [Installing the CSI-Addons Operator](#installing-the-csi-addons-operator).
 
 ## Installing the CSI-Addons Operator {#installing-the-csi-addons-operator}
 
@@ -626,6 +627,7 @@ The object store must meet the following requirements:
 - It must provide a separate bucket for each managed cluster. OpenShift DR stores the data that is required to recover an application on a managed cluster in the S3 profile of that cluster, and uploads data from active applications to the S3 profiles of the peer clusters in the same DR policy.
 - You must be able to create access credentials, an access key ID and a secret access key, for each bucket.
 - You must provide an S3 region for each profile. The region is required even if your object store does not use regions.
+- If it serves a certificate that is signed by a private certificate authority (CA), the CA must be added to the trusted CA bundle of the hub cluster and of both managed clusters. See [Configuring trust for object stores that use private certificate authorities](#s3-storage-ca-certificate).
 
 > **Important**
 >
@@ -651,7 +653,7 @@ oc --context <hub-cluster> -n openshift-operators create secret generic ramen-s3
 
 > **Note**
 >
-> If both buckets use the same credentials, you can create one secret and reference it from both S3 profiles.
+> For production, use a different access key pair for each bucket so that each key grants access to only one bucket. If both buckets use the same credentials, you can create one secret and reference it from both S3 profiles.
 
 ### Adding the S3 profiles to the DR hub Operator configuration {#s3-storage-hub-config}
 
@@ -685,11 +687,11 @@ data:
         name: ramen-s3-secret-<managed-cluster-b>
 ```
 
-The two buckets can be on the same object-store endpoint or on different endpoints.
+Each managed cluster uses the bucket that is configured in its own S3 profile. The two buckets can reside on the same object-store endpoint, or each bucket can reside on a different endpoint.
 
 > **Note**
 >
-> Do not set a namespace in `s3SecretRef`. Ramen resolves the secret in the namespace of the DR hub Operator on the hub cluster, and in `openshift-dr-system` on the managed clusters. When the DR policy is created, the DR hub Operator copies the credentials to the managed clusters automatically.
+> Do not set a namespace in `s3SecretRef`. OpenShift DR resolves the secret in the namespace of the DR hub Operator on the hub cluster, and in `openshift-dr-system` on the managed clusters. When the DR policy is created, the DR hub Operator copies the credentials to the managed clusters automatically.
 
 Restart the DR hub Operator to apply the configuration change:
 
@@ -710,9 +712,50 @@ oc --context <hub-cluster> -n openshift-operators rollout restart deployment/ram
 | `s3CompatibleEndpoint` | Endpoint of the object store. If the scheme is omitted, `https://` is assumed. An `http://` endpoint is insecure and is intended for testing only. |
 | `s3Region` | Region that the S3 client uses for request signing. Required even for object stores that do not use regions. For such stores, use the region configured on the store or a placeholder value such as `us-east-1`. |
 | `s3SecretRef.name` | Name of the credential secret that you created on the hub cluster. Do not set the namespace. |
-| `caCertificates` | Optional base64-encoded CA bundle. Add it when the object store uses a certificate that is signed by a private CA. |
+| `caCertificates` | Optional base64-encoded CA bundle. Used only by the kube object protection (Velero) connections to the object store. The DR hub Operator and the DR cluster operators do not use this value; they use the trusted CA bundle of the cluster that they run on. See [Configuring trust for object stores that use private certificate authorities](#s3-storage-ca-certificate). |
 
-### Creating the DRCluster resources
+### Configuring trust for object stores that use private certificate authorities {#s3-storage-ca-certificate}
+
+The S3 clients of the DR hub Operator and of the DR cluster operators take their trusted CA certificates from the trusted CA bundle of the cluster on which they run. The `caCertificates` field of the S3 profile is used only by the kube object protection (Velero) connections.
+
+If your object store serves a certificate that is signed by a private CA, complete the following procedure on the hub cluster and on both managed clusters. On the hub cluster, complete it before you create the `DRCluster` resources. On the managed clusters, complete steps 1-3 at any time, and complete step 4 after the DR cluster operators are deployed, as described in [Verifying the S3 profile configuration](#s3-storage-verify).
+
+Until the CA is trusted, `DRCluster` validation fails with reason `s3BucketNotFound` and a message that ends with `code: RequestError, message: send request failed`.
+
+1. Save the CA certificate chain of the object store, in PEM format, as `ca-bundle.crt`. If the cluster already uses a `user-ca-bundle` ConfigMap, for example because other private CAs are in use, append the object store CA to the existing bundle instead of replacing it.
+
+2. Create the `user-ca-bundle` ConfigMap in the `openshift-config` namespace of the cluster:
+
+   ```shell
+   oc --context <cluster> -n openshift-config create configmap user-ca-bundle \
+     --from-file=ca-bundle.crt=ca-bundle.crt
+   ```
+
+3. Configure the cluster to use the ConfigMap as its source of trusted CA certificates:
+
+   ```shell
+   oc --context <cluster> patch proxy cluster --type merge \
+     -p '{"spec":{"trustedCA":{"name":"user-ca-bundle"}}}'
+   ```
+
+4. Restart the DR operators so that they load the updated certificate bundle:
+
+   - On the hub cluster, restart the DR hub Operator:
+
+     ```shell
+     oc --context <hub-cluster> -n openshift-operators delete pod -l app=ramen-hub
+     ```
+
+   - On each managed cluster, restart the DR cluster operator:
+
+     ```shell
+     oc --context <managed-cluster-a> -n openshift-dr-system delete pod -l app=ramen-dr-cluster
+     oc --context <managed-cluster-b> -n openshift-dr-system delete pod -l app=ramen-dr-cluster
+     ```
+
+   The pods are recreated immediately and read the updated bundle on startup.
+
+### Creating the DRCluster resources {#s3-storage-drcluster-resources}
 
 Each managed cluster that participates in a DR policy requires a `DRCluster` resource on the hub cluster that refers to its S3 profile. Save the following resources as, for example, `drclusters.yaml`:
 
@@ -743,6 +786,44 @@ oc --context <hub-cluster> apply -f drclusters.yaml
 > **Important**
 >
 > `DRCluster.spec.s3ProfileName` is immutable. To change the S3 profile of a managed cluster, first delete the `DRPlacementControl` resources and the DR policy, then delete and recreate the `DRCluster` resource with the new profile.
+
+### Enabling governance policy distribution on CLI-imported managed clusters {#s3-storage-enable-policy-controller}
+
+The DR hub Operator distributes the S3 credentials to the managed clusters as Red Hat Advanced Cluster Management governance policies. The `config-policy-controller` add-on on each managed cluster then processes the credentials.
+
+When you use the CLI to import your managed clusters, the `config-policy-controller` add-on is not enabled by default. In this case, the policy controller add-on is not present to process the credentials, so the policies created on the hub cluster cannot be compliant.
+
+If you imported your managed clusters using the CLI, then you must enable the policy controller add-on on each managed cluster before you create a DR policy.
+
+To enable the add-on, create a `KlusterletAddonConfig` resource on the hub cluster:
+If this applies to your managed clusters, enable the policy controller add-on on each of them before you create the DR policy. Create a `KlusterletAddonConfig` resource on the hub cluster:
+
+```yaml
+apiVersion: agent.open-cluster-management.io/v1
+kind: KlusterletAddonConfig
+metadata:
+  name: <managed-cluster-a>
+  namespace: <managed-cluster-a>
+spec:
+  clusterName: <managed-cluster-a>
+  clusterNamespace: <managed-cluster-a>
+  applicationManager:
+    enabled: true
+  certPolicyController:
+    enabled: false
+  policyController:
+    enabled: true
+  searchCollector:
+    enabled: false
+```
+
+Repeat for managed cluster B. All controller fields are required. In RHACM 5.0, the `KlusterletAddonConfig` API is served as `agent.open-cluster-management.io/v1`; the `operator.open-cluster-management.io/v1alpha1` group of earlier releases is no longer served.
+
+> **Important**
+>
+> Keep `applicationManager` enabled if you deploy the protected application through an RHACM Subscription and a Placement, as described in [Protecting an application](#protect-app). The `applicationManager` add-on deploys Subscription-based applications on the managed cluster. If it is disabled, the Subscription is propagated to the managed cluster, but the application is not deployed. You can disable `applicationManager` only when every protected application is deployed through a GitOps ApplicationSet.
+
+The `ramen-s3-secret-*` policies must report `Compliant` after the add-on is running. The `vramen-s3-secret-*` policies distribute the same credentials in the Velero format and remain `NonCompliant` until the OADP Operator and its `openshift-adp` namespace exist on the managed cluster. This is expected when OADP is not installed.
 
 ### Verifying the S3 profile configuration {#s3-storage-verify}
 
@@ -778,40 +859,17 @@ oc --context <managed-cluster-a> -n openshift-dr-system get deployment ramen-dr-
 oc --context <managed-cluster-b> -n openshift-dr-system get deployment ramen-dr-cluster-operator
 ```
 
-If the `ramen-dr-cluster-operator` pod repeatedly restarts, see [DR cluster operator fails to start on managed clusters](#dr-cluster-operator-fails-to-start-on-managed-clusters).
+If the `ramen-dr-cluster-operator` pod repeatedly restarts, see [DR cluster operator fails to start on managed clusters](#troubleshoot-operator-fails-to-start).
 
 > **Note**
 >
-> The S3 credentials are distributed to the managed clusters as Red Hat Advanced Cluster Management governance policies, which are processed by the `config-policy-controller` add-on on each managed cluster. If you imported the managed clusters by using the command line, this add-on is not enabled by default. In that case, the credential secrets never appear in `openshift-dr-system`, and the `ramen-s3-secret-*` and `vramen-s3-secret-*` policies that the DR hub operator creates in the `openshift-operators` namespace on the hub remain without a compliance state. Enable the policy controller add-on on each managed cluster by creating a `KlusterletAddonConfig` resource on the hub cluster:
->
-> ```yaml
-> apiVersion: agent.open-cluster-management.io/v1
-> kind: KlusterletAddonConfig
-> metadata:
->   name: <managed-cluster-a>
->   namespace: <managed-cluster-a>
-> spec:
->   clusterName: <managed-cluster-a>
->   clusterNamespace: <managed-cluster-a>
->   applicationManager:
->     enabled: false
->   certPolicyController:
->     enabled: false
->   policyController:
->     enabled: true
->   searchCollector:
->     enabled: false
-> ```
->
-> All controller fields are required. In RHACM 5.0, the `KlusterletAddonConfig` API is served as `agent.open-cluster-management.io/v1`; the `operator.open-cluster-management.io/v1alpha1` group of earlier releases is no longer served.
->
-> The `ramen-s3-secret-*` policies must report `Compliant` after the add-on is running. The `vramen-s3-secret-*` policies distribute the same credentials in the Velero format and remain `NonCompliant` until the OADP operator and its `openshift-adp` namespace exist on the managed cluster. This is expected when OADP is not installed.
+> If the credential secrets never appear in `openshift-dr-system` and the `ramen-s3-secret-*` and `vramen-s3-secret-*` policies on the hub remain without a compliance state, the managed clusters are missing the policy controller add-on. Enable it as described in [Enabling governance policy distribution on CLI-imported managed clusters](#s3-storage-enable-policy-controller).
 
 ## Creating a DR policy {#dr-policy}
 
-On the hub cluster, create a `DRPolicy` whose scheduling interval matches the replication class:
+On the hub cluster, create a `DRPolicy` whose scheduling interval matches the replication class.
 
-You can create and update `DRPolicy` resources from the OpenShift console by using the console's `DRPolicy` custom-resource view, or by applying the YAML shown in this section. The required field values are the same in either method.
+You can create and update `DRPolicy` resources from the OpenShift console by using the console's `DRPolicy` custom-resource view, or by applying the YAML shown in this section. The required field values are the same in either method:
 
 ```yaml
 apiVersion: ramendr.openshift.io/v1alpha1
@@ -867,28 +925,29 @@ Wait for a `Validated` condition with status `True`.
 2. Verify that every PVC that must be replicated:
    - Uses the `powerstore-block` storage class.
    - Has a label that matches the DRPC `pvcSelector`, for example `app: my-app`.
-3. Create the DRPC on the hub cluster:
+3. Create the DRPC on the hub cluster. You can create and update DRPC resources from the OpenShift console by using the console's `DRPlacementControl` custom-resource view, or by applying the YAML shown in this step. The required field values are the same in either method:
 
-You can create and update DRPC resources from the OpenShift console by using the console's `DRPlacementControl` custom-resource view, or by applying the YAML shown in this section.
+   ```yaml
+   apiVersion: ramendr.openshift.io/v1alpha1
+   kind: DRPlacementControl
+   metadata:
+     name: my-app-drpc
+     namespace: <application-namespace>
+   spec:
+     preferredCluster: <managed-cluster-a>
+     drPolicyRef:
+       name: powerstore-async-policy
+     placementRef:
+       kind: Placement
+       name: <placement-name>
+     pvcSelector:
+       matchLabels:
+         app: my-app
+   ```
 
-```yaml
-apiVersion: ramendr.openshift.io/v1alpha1
-kind: DRPlacementControl
-metadata:
-  name: my-app-drpc
-  namespace: <application-namespace>
-spec:
-  preferredCluster: <managed-cluster-a>
-  drPolicyRef:
-    name: powerstore-async-policy
-  placementRef:
-    kind: Placement
-    name: <placement-name>
-  pvcSelector:
-    matchLabels:
-      app: my-app
-  action: Relocate
-```
+> **Important**
+>
+> Do not set `spec.action` when you create the DRPC. OpenShift DR starts the initial deployment of the application only when `spec.action` is empty. If you set `action: Relocate` at creation, the DRPC reports `Available=False` with the message `no VRGs exists. Can't relocate`, and the application is not deployed. Set `spec.action` and `spec.failoverCluster` only to trigger a failover or a relocation, as described in [Performing DR operations](#perform-dr).
 
 > **Important**
 >
@@ -934,9 +993,72 @@ Also verify that the corresponding destination volume group exists on PowerStore
 
 ## Performing DR operations {#perform-dr}
 
+You trigger failover and relocation by updating the `spec.action` and `spec.failoverCluster` fields of the `DRPlacementControl` (DRPC) resource on the hub cluster. You can update the DRPC from the OpenShift console or from the CLI by patching the object. In the console, use the disaster recovery controls in the **Data services** tab, or edit the DRPC in the `DRPlacementControl` custom-resource view. The required field values are the same in each method. Instructions on the CLI method for performing DR operations are contained in each of the operational sections below.
+
+### Using the disaster recovery controls in the Data services tab {#perform-dr-console-controls}
+
+The DF Multicluster Orchestrator Operator that you installed on the hub cluster adds a **Disaster recovery** page to the **Data services** section of the hub console. The page lists the applications that are protected by DRPC resources on the hub cluster and their DR status, and provides the controls for triggering failover and relocation. When you start an operation from this page, the console sets the `spec.action` and `spec.failoverCluster` fields of the DRPC on your behalf, with the values that you select in the dialog.
+
+> **Note**
+>
+> In this Technology Preview, the **Topology** tab of this page does not show PowerStore clusters or their replication relationships, even when the PowerStore arrays and group replication are correctly configured. Use the DRPC status and the verification commands in this guide to monitor DR operations. For more information, see [Console topology view does not show PowerStore clusters](#troubleshoot-console-topology).
+
+To fail over or relocate the application from the console:
+
+1. Log in to the OpenShift console of the hub cluster, and switch to the **Fleet Management** perspective.
+2. Navigate to **Data services → Disaster recovery → Protected applications**.
+3. Click the **Actions** menu (⋮) at the end of the row for the application, and click **Failover** or **Relocate**.
+4. In the dialog that opens, verify the following details:
+   - **Policy** is the DR policy that protects the application, for example `powerstore-async-policy`.
+   - **Target cluster** is the cluster that the application must fail over or relocate to, as specified for each operation in the following sections.
+   - For an application that is deployed by an RHACM subscription, the subscription group that the operation applies to. For an application that is deployed by a GitOps ApplicationSet, the ApplicationSet resource.
+5. Check the readiness status of the target cluster:
+   - If the status is **Ready**, the target cluster is prepared for the operation, and you can continue.
+   - If the status is **Not ready** or **Unknown**, wait until the status changes to **Ready** before you continue. For a relocation, this readiness check is the console equivalent of confirming that the `PEER READY` column of the DRPC reports `True`, as described in [Monitoring DR operations](#perform-dr-monitoring).
+6. Click **Initiate**.
+
+The operation starts when you click **Initiate**. Its progress is shown for the application on the same page; do not start another operation for the same application until the current operation completes. You can also monitor the operation with the DRPC status commands that are shown in [Monitoring DR operations](#perform-dr-monitoring).
+
+You can also start these operations from the **Applications** page of the RHACM console: navigate to **Applications**, and click the **Actions** menu (⋮) at the end of the application row to select **Failover** or **Relocate**. The dialog is the same as the one on the **Protected applications** tab.
+
+> **Note**
+>
+> This guide covers only the **Failover** and **Relocate** controls. The page also includes controls for enrolling an application in DR protection and for removing DR protection, which are not covered in this guide.
+
+### Editing the DRPC in the custom-resource view {#perform-dr-crd-view}
+
+To update the DRPC from the OpenShift console by editing the resource directly:
+
+1. Log in to the OpenShift console of the hub cluster.
+2. Navigate to **Operators → Custom Resource Definitions**, and click **DRPlacementControl**.
+3. Click the **Instances** tab, and select the `<application-namespace>` project.
+4. Click `my-app-drpc`, and then click the **YAML** tab.
+5. Update the `spec.action` and `spec.failoverCluster` fields with the values that are shown in the following sections, and click **Save**.
+
+### Monitoring DR operations {#perform-dr-monitoring}
+
+To monitor the operation on the hub cluster via the CLI:
+
+```shell
+oc --context <hub-cluster> -n <application-namespace> get drpc my-app-drpc -o wide
+oc --context <hub-cluster> -n <application-namespace> describe drpc my-app-drpc
+```
+
+An operation is complete when the `CURRENTSTATE` column reports the result of the action, for example `Relocated` or `FailedOver`, and the `PROGRESSION` column reports `Completed`. Before you start a relocation, confirm that the `PEER READY` column reports `True`. To watch the DRPC continuously while an operation is in progress, add the `-w` flag to the `get` command.
+
 ### Planned relocation {#perform-dr-planned-relocation}
 
-Use relocation for planned maintenance or workload movement:
+Use relocation for planned maintenance or workload movement.
+
+To relocate the application to managed cluster B, set the following fields in the `my-app-drpc` resource:
+
+```yaml
+spec:
+  action: Relocate
+  failoverCluster: <managed-cluster-b>
+```
+
+To patch the DRPC from the CLI:
 
 ```shell
 oc --context <hub-cluster> -n <application-namespace> patch drpc my-app-drpc \
@@ -944,11 +1066,21 @@ oc --context <hub-cluster> -n <application-namespace> patch drpc my-app-drpc \
   -p '{"spec":{"action":"Relocate","failoverCluster":"<managed-cluster-b>"}}'
 ```
 
-During relocation, OpenShift DR stops the application, performs a final synchronization, makes the source volumes secondary, promotes the target volume group, and starts the application on managed cluster B.
+During relocation, OpenShift DR stops the application, performs a final synchronization, makes the source volumes secondary, promotes the target volume group, and starts the application on managed cluster B. The replication direction reverses, and the volume group on managed cluster B becomes the replication source.
 
 ### Unplanned failover {#perform-dr-unplanned-failover}
 
-Use failover only when managed cluster A or PowerStore A is unavailable:
+Use failover only when managed cluster A or PowerStore A is unavailable.
+
+To fail over the application to managed cluster B, set the following fields in the `my-app-drpc` resource:
+
+```yaml
+spec:
+  action: Failover
+  failoverCluster: <managed-cluster-b>
+```
+
+To patch the DRPC from the CLI:
 
 ```shell
 oc --context <hub-cluster> -n <application-namespace> patch drpc my-app-drpc \
@@ -960,7 +1092,15 @@ Because this is asynchronous replication, data written after the last successful
 
 ### Returning to the original cluster {#perform-dr-restore-to-original-cluster}
 
-After a failover, use a planned relocation in the opposite direction:
+After a failover, use a planned relocation in the opposite direction. To return the application to managed cluster A, set the following fields in the `my-app-drpc` resource:
+
+```yaml
+spec:
+  action: Relocate
+  failoverCluster: <managed-cluster-a>
+```
+
+To patch the DRPC from the CLI:
 
 ```shell
 oc --context <hub-cluster> -n <application-namespace> patch drpc my-app-drpc \
@@ -991,11 +1131,17 @@ for f in groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
   curl -fsS -O "https://raw.githubusercontent.com/red-hat-storage/external-snapshotter/master/client/config/crd/$f"
 done
 
-oc --context <managed-cluster-a> apply -f groupsnapshot.storage.openshift.io_*.yaml
-oc --context <managed-cluster-b> apply -f groupsnapshot.storage.openshift.io_*.yaml
+oc --context <managed-cluster-a> apply \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotcontents.yaml \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshots.yaml
+oc --context <managed-cluster-b> apply \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotcontents.yaml \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshots.yaml
 ```
 
-The operator starts on the next restart and reconciles the `DRClusterConfig` resource. No other resources must be created; the volume group snapshot APIs are not used by the PowerStore asynchronous workflow in this guide.
+The operator recovers on its next restart; no manual restart is required. It then reconciles the `DRClusterConfig` resource. No other resources must be created; the volume group snapshot APIs are not used by the PowerStore asynchronous workflow in this guide.
 
 ### No matching replication class {#troubleshoot-replication-class}
 
@@ -1007,13 +1153,13 @@ If the DRPC reports that no `VolumeGroupReplicationClass` is available:
 4. Confirm the peer clusters use the same `groupreplicationid` value.
 5. Confirm the storage class has the `ramendr.openshift.io/groupreplicationid` label.
 
-### VolumeGroupReplication remains secondary or not ready
+### VolumeGroupReplication remains secondary or not ready {#troubleshoot-vgr-secondary}
 
 1. Inspect the resource:
 
    ```shell
    oc --context <managed-cluster-a> -n <application-namespace> describe vgr <vgr-name>
-   oc -n csi-addons-system logs deploy/csi-addons-controller-manager
+   oc --context <managed-cluster-a> -n openshift-storage logs deploy/csi-addons-controller-manager
    ```
 
 2. Inspect the PowerStore CSI controller logs:
@@ -1027,6 +1173,28 @@ If the DRPC reports that no `VolumeGroupReplicationClass` is available:
 
 ### Replication parameters are rejected {#troubleshoot-replication-parameters}
 
+`VolumeGroupReplicationClass` parameters are validated by the CSI-Addons controller and the PowerStore CSI driver when the `VolumeGroupReplication` resource is reconciled on the managed cluster. A rejected parameter is not reported by the DR cluster Operator. It appears in the following locations:
+
+- The `VolumeGroupReplication` resource in the application namespace on the managed cluster. The resource does not reach the `primary` state, and its status conditions and events report the failure that the driver returned:
+
+  ```shell
+  oc --context <managed-cluster-a> -n <application-namespace> describe vgr <vgr-name>
+  ```
+
+- The logs of the CSI-Addons controller on the managed cluster, which show the failed calls to the driver:
+
+  ```shell
+  oc --context <managed-cluster-a> -n openshift-storage logs deploy/csi-addons-controller-manager
+  ```
+
+- The logs of the `csi-addons` sidecar in the PowerStore CSI controller pod, which show the PowerStore API errors, for example a replication rule with an unsupported RPO or a remote system that does not exist:
+
+  ```shell
+  oc --context <managed-cluster-a> -n powerstore logs deploy/<powerstore-controller-deployment> -c csi-addons
+  ```
+
+On the hub cluster, the DRPC does not report the application as available while the `VolumeGroupReplication` cannot become `primary`.
+
 Common causes are:
 
 - `replicationMode` is not `ASYNC`.
@@ -1034,6 +1202,8 @@ Common causes are:
 - `sourceArray` or `targetArray` does not match a global ID in the PowerStore CSI array secret.
 - `remoteSystem` is not the remote-system name configured in PowerStore Manager.
 - The RPO value is not supported by the PowerStore array.
+
+Because `VolumeGroupReplicationClass.spec.parameters` are immutable, correct a rejected parameter by creating a new class with the corrected values, and update the storage-class labels and DR policy as needed. See [Creating the VolumeGroupReplicationClass](#vgrc-create).
 
 ### Both CSM-DR and CSI-Addons replication are enabled {#troubleshoot-both-replication-types-enabled}
 
@@ -1091,6 +1261,18 @@ The deletion retries stop, and both array copies are preserved. OpenShift DR doe
 > oc --context <old-site-cluster> patch pv <pv-name> \
 >   -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'
 > ```
+
+### Console topology view does not show PowerStore clusters {#troubleshoot-console-topology}
+
+This is a known limitation in this Technology Preview.
+
+The **Topology** tab of the **Disaster recovery** page in the **Data services** section of the hub console does not show PowerStore clusters or their replication relationships, even when the PowerStore arrays and group replication are correctly configured. The absence of the arrays in the topology view does not indicate a configuration problem, and DR operations are not affected: the DRPC status on the hub cluster reflects failover and relocation, and replication health is reported by the `VolumeGroupReplication` status on the managed clusters.
+
+To validate the storage topology and the replication state, use:
+
+- The verification commands in [Verifying PowerStore group replication](#verify-replication).
+- The DRPC status in [Performing DR operations](#perform-dr).
+- PowerStore Manager, for the replication session role, RPO, and data connection state.
 
 ## Additional resources {#additional-resources}
 
