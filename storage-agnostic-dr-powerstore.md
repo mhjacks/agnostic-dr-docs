@@ -627,6 +627,7 @@ The object store must meet the following requirements:
 - It must provide a separate bucket for each managed cluster. OpenShift DR stores the data that is required to recover an application on a managed cluster in the S3 profile of that cluster, and uploads data from active applications to the S3 profiles of the peer clusters in the same DR policy.
 - You must be able to create access credentials, an access key ID and a secret access key, for each bucket.
 - You must provide an S3 region for each profile. The region is required even if your object store does not use regions.
+- If it serves a certificate that is signed by a private certificate authority (CA), the CA must be added to the trusted CA bundle of the hub cluster and of both managed clusters. See [Configuring trust for object stores that use private certificate authorities](#s3-storage-ca-certificate).
 
 > **Important**
 >
@@ -711,7 +712,48 @@ oc --context <hub-cluster> -n openshift-operators rollout restart deployment/ram
 | `s3CompatibleEndpoint` | Endpoint of the object store. If the scheme is omitted, `https://` is assumed. An `http://` endpoint is insecure and is intended for testing only. |
 | `s3Region` | Region that the S3 client uses for request signing. Required even for object stores that do not use regions. For such stores, use the region configured on the store or a placeholder value such as `us-east-1`. |
 | `s3SecretRef.name` | Name of the credential secret that you created on the hub cluster. Do not set the namespace. |
-| `caCertificates` | Optional base64-encoded CA bundle. Add it when the object store uses a certificate that is signed by a private CA. |
+| `caCertificates` | Optional base64-encoded CA bundle. Used only by the kube object protection (Velero) connections to the object store. The DR hub Operator and the DR cluster operators do not use this value; they use the trusted CA bundle of the cluster that they run on. See [Configuring trust for object stores that use private certificate authorities](#s3-storage-ca-certificate). |
+
+### Configuring trust for object stores that use private certificate authorities {#s3-storage-ca-certificate}
+
+The S3 clients of the DR hub Operator and of the DR cluster operators take their trusted CA certificates from the trusted CA bundle of the cluster on which they run. The `caCertificates` field of the S3 profile is used only by the kube object protection (Velero) connections.
+
+If your object store serves a certificate that is signed by a private CA, complete the following procedure on the hub cluster and on both managed clusters. On the hub cluster, complete it before you create the `DRCluster` resources. On the managed clusters, complete steps 1-3 at any time, and complete step 4 after the DR cluster operators are deployed, as described in [Verifying the S3 profile configuration](#s3-storage-verify).
+
+Until the CA is trusted, `DRCluster` validation fails with reason `s3BucketNotFound` and a message that ends with `code: RequestError, message: send request failed`.
+
+1. Save the CA certificate chain of the object store, in PEM format, as `ca-bundle.crt`. If the cluster already uses a `user-ca-bundle` ConfigMap, for example because other private CAs are in use, append the object store CA to the existing bundle instead of replacing it.
+
+2. Create the `user-ca-bundle` ConfigMap in the `openshift-config` namespace of the cluster:
+
+   ```shell
+   oc --context <cluster> -n openshift-config create configmap user-ca-bundle \
+     --from-file=ca-bundle.crt=ca-bundle.crt
+   ```
+
+3. Configure the cluster to use the ConfigMap as its source of trusted CA certificates:
+
+   ```shell
+   oc --context <cluster> patch proxy cluster --type merge \
+     -p '{"spec":{"trustedCA":{"name":"user-ca-bundle"}}}'
+   ```
+
+4. Restart the DR operators so that they load the updated certificate bundle:
+
+   - On the hub cluster, restart the DR hub Operator:
+
+     ```shell
+     oc --context <hub-cluster> -n openshift-operators delete pod -l app=ramen-hub
+     ```
+
+   - On each managed cluster, restart the DR cluster operator:
+
+     ```shell
+     oc --context <managed-cluster-a> -n openshift-dr-system delete pod -l app=ramen-dr-cluster
+     oc --context <managed-cluster-b> -n openshift-dr-system delete pod -l app=ramen-dr-cluster
+     ```
+
+   The pods are recreated immediately and read the updated bundle on startup.
 
 ### Creating the DRCluster resources {#s3-storage-drcluster-resources}
 
@@ -766,7 +808,7 @@ spec:
   clusterName: <managed-cluster-a>
   clusterNamespace: <managed-cluster-a>
   applicationManager:
-    enabled: false
+    enabled: true
   certPolicyController:
     enabled: false
   policyController:
@@ -776,6 +818,10 @@ spec:
 ```
 
 Repeat for managed cluster B. All controller fields are required. In RHACM 5.0, the `KlusterletAddonConfig` API is served as `agent.open-cluster-management.io/v1`; the `operator.open-cluster-management.io/v1alpha1` group of earlier releases is no longer served.
+
+> **Important**
+>
+> Keep `applicationManager` enabled if you deploy the protected application through an RHACM Subscription and a Placement, as described in [Protecting an application](#protect-app). The `applicationManager` add-on deploys Subscription-based applications on the managed cluster. If it is disabled, the Subscription is propagated to the managed cluster, but the application is not deployed. You can disable `applicationManager` only when every protected application is deployed through a GitOps ApplicationSet.
 
 The `ramen-s3-secret-*` policies must report `Compliant` after the add-on is running. The `vramen-s3-secret-*` policies distribute the same credentials in the Velero format and remain `NonCompliant` until the OADP Operator and its `openshift-adp` namespace exist on the managed cluster. This is expected when OADP is not installed.
 
@@ -897,8 +943,11 @@ Wait for a `Validated` condition with status `True`.
      pvcSelector:
        matchLabels:
          app: my-app
-     action: Relocate
    ```
+
+> **Important**
+>
+> Do not set `spec.action` when you create the DRPC. OpenShift DR starts the initial deployment of the application only when `spec.action` is empty. If you set `action: Relocate` at creation, the DRPC reports `Available=False` with the message `no VRGs exists. Can't relocate`, and the application is not deployed. Set `spec.action` and `spec.failoverCluster` only to trigger a failover or a relocation, as described in [Performing DR operations](#perform-dr).
 
 > **Important**
 >
@@ -1082,11 +1131,17 @@ for f in groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
   curl -fsS -O "https://raw.githubusercontent.com/red-hat-storage/external-snapshotter/master/client/config/crd/$f"
 done
 
-oc --context <managed-cluster-a> apply -f groupsnapshot.storage.openshift.io_*.yaml
-oc --context <managed-cluster-b> apply -f groupsnapshot.storage.openshift.io_*.yaml
+oc --context <managed-cluster-a> apply \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotcontents.yaml \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshots.yaml
+oc --context <managed-cluster-b> apply \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotcontents.yaml \
+  -f groupsnapshot.storage.openshift.io_volumegroupsnapshots.yaml
 ```
 
-The operator starts on the next restart and reconciles the `DRClusterConfig` resource. No other resources must be created; the volume group snapshot APIs are not used by the PowerStore asynchronous workflow in this guide.
+The operator recovers on its next restart; no manual restart is required. It then reconciles the `DRClusterConfig` resource. No other resources must be created; the volume group snapshot APIs are not used by the PowerStore asynchronous workflow in this guide.
 
 ### No matching replication class {#troubleshoot-replication-class}
 
