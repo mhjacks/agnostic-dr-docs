@@ -52,7 +52,7 @@ After you create a `DRPlacementControl` (DRPC), OpenShift DR selects the PVCs by
 
 ### 1. Install the DF Multicluster Orchestrator operator on the hub cluster
 
-The DF Multicluster Orchestrator operator installs the DR orchestrator, the `ramen-hub-operator`, on the hub cluster. In OperatorHub it is listed in the **Red Hat Operators** catalog source under the name **DF Multicluster Orchestrator**. The package name in the subscription is `odf-multicluster-orchestrator`.
+The DF Multicluster Orchestrator operator installs the DR orchestrator, the `ramen-hub-operator`, on the hub cluster. In the web console, it is listed in the **Red Hat Operators** catalog source in the **Ecosystem → Software Catalog** page under the name **DF Multicluster Orchestrator**. The package name in the subscription is `odf-multicluster-orchestrator`.
 
 Install the operator with **All namespaces on the cluster (default)** installation mode, the `stable-4.22` update channel, `openshift-operators` as the installed namespace, and **Automatic** update approval. From the CLI:
 
@@ -88,7 +88,7 @@ oc --context <hub-cluster> get crds \
 
 ### 2. Install the CSI Addons operator on both managed clusters
 
-In OperatorHub the operator is listed under the name **CSI Addons**; the package name is `odf-csi-addons-operator`. Install it into the `openshift-storage` namespace with the `stable-4.22` update channel and **Automatic** update approval. The `openshift-storage` namespace does not exist on a cluster without the storage stack, and a subscription cannot be created in a namespace that has no operator group, so create both:
+In the **Ecosystem → Software Catalog** page of the web console, the operator is listed under the name **CSI Addons**; the package name is `odf-csi-addons-operator`. Install it into the `openshift-storage` namespace with the `stable-4.22` update channel and **Automatic** update approval. The `openshift-storage` namespace does not exist on a cluster without the storage stack, and a subscription cannot be created in a namespace that has no operator group, so create both:
 
 ```yaml
 apiVersion: v1
@@ -531,28 +531,34 @@ ERROR	controller-runtime.source.Kind	if kind is a CRD, it should be installed be
 	 "error": "no matches for kind \"VolumeGroupSnapshotClass\" in version \"groupsnapshot.storage.openshift.io/v1beta1\""}
 ```
 
-The DR cluster operator requires the `VolumeGroupSnapshotClass`, `VolumeGroupSnapshot`, and `VolumeGroupSnapshotContent` CRDs in the `groupsnapshot.storage.openshift.io` API group. In a deployment that includes the storage stack, these CRDs are installed by the storage stack, which this procedure excludes, and they are not provided by the CSI Addons operator or any other component of the storage-agnostic installation.
+The DR cluster operator requires the `VolumeGroupSnapshotClass`, `VolumeGroupSnapshot`, and `VolumeGroupSnapshotContent` CRDs in the `groupsnapshot.storage.openshift.io` API group. In a deployment that includes the storage stack, these CRDs are installed by the storage stack, which this procedure excludes, and they are not installed by the CSI Addons operator. Install them with the **Snapshot Controller** operator (`odf-external-snapshotter-operator`) from `redhat-operators`: it is the Red Hat build of the `external-snapshotter` project, it owns exactly these three CRDs, and, like the CSI Addons operator, it does not install a `StorageCluster` or the storage stack. The volume group snapshot APIs are not used by the PowerStore asynchronous workflow. The operator is not listed in the **Ecosystem → Software Catalog** page of the web console, because it is a non-standalone operator that OpenShift Data Foundation normally installs as a dependency of the storage stack, so install it by applying a subscription on both managed clusters:
 
-Until this is fixed in the DR cluster operator, install the CRDs manually on both managed clusters from the Red Hat `external-snapshotter` repository:
-
-```shell
-for f in groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
-         groupsnapshot.storage.openshift.io_volumegroupsnapshotcontents.yaml \
-         groupsnapshot.storage.openshift.io_volumegroupsnapshots.yaml; do
-  curl -fsS -O "https://raw.githubusercontent.com/red-hat-storage/external-snapshotter/master/client/config/crd/$f"
-done
-
-oc --context <managed-cluster-a> apply \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotcontents.yaml \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshots.yaml
-oc --context <managed-cluster-b> apply \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotcontents.yaml \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshots.yaml
+```yaml
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: odf-external-snapshotter-operator
+  namespace: openshift-storage
+spec:
+  channel: stable-4.22
+  installPlanApproval: Automatic
+  name: odf-external-snapshotter-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
 ```
 
-The operator recovers on its next restart; no manual restart is required. It then reconciles the `DRClusterConfig` resource. The volume group snapshot APIs are not used by the PowerStore asynchronous workflow.
+The `openshift-storage` namespace and operator group created in step 2 are reused; if they do not exist, create them as described in step 2. Verify:
+
+```shell
+oc --context <managed-cluster-a> -n openshift-storage get csv | grep odf-external-snapshotter
+oc --context <managed-cluster-b> -n openshift-storage get csv | grep odf-external-snapshotter
+oc --context <managed-cluster-a> get crd volumegroupsnapshotclasses.groupsnapshot.storage.openshift.io
+oc --context <managed-cluster-b> get crd volumegroupsnapshotclasses.groupsnapshot.storage.openshift.io
+```
+
+> **Note**: Do not install the CRDs from the upstream `red-hat-storage/external-snapshotter` GitHub repository. The subscription installs the supported Red Hat build of the same component and keeps it updated within the channel.
+
+The DR cluster operator recovers on its own retry loop after the CRDs are created; no manual restart is required. It then reconciles the `DRClusterConfig` resource.
 
 ### The DRPC reports that no VolumeGroupReplicationClass is available
 

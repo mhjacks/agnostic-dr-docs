@@ -157,17 +157,17 @@ Each controller pod must include a ready `csi-addons` container.
 
 ## Installing the CSI-Addons Operator {#installing-the-csi-addons-operator}
 
-Install the CSI-Addons Operator on both managed clusters by using the supported OperatorHub subscription. This operator installs the CSI-Addons controller and the required custom resource definitions.
+Install the CSI-Addons Operator on both managed clusters by using a subscription. This operator installs the CSI-Addons controller and the required custom resource definitions.
 
 > **Note**
 >
 > The `openshift-storage` namespace is required by the Operator. Creating the subscription does not install a `StorageCluster` or the storage stack.
 
-In the web console, the Operator is listed in the **Red Hat Operators** catalog source in OperatorHub under the name **CSI Addons**. The package name in the subscription is `odf-csi-addons-operator`.
+In the web console, the Operator is listed in the **Red Hat Operators** catalog source in the **Ecosystem → Software Catalog** page under the name **CSI Addons**. The package name in the subscription is `odf-csi-addons-operator`.
 
 To install the Operator using the web console:
 
-1. Log in to the OpenShift console of managed cluster A, and navigate to **Operators > OperatorHub**.
+1. Log in to the OpenShift console of managed cluster A, and navigate to **Ecosystem → Software Catalog**.
 2. In the **Filter by keyword** field, enter `CSI Addons`.
 3. Click the **CSI Addons** tile, and then click **Install**.
 4. On the **Install Operator** page, set the following options:
@@ -248,11 +248,11 @@ If the output already contains a `recipe.v4.22.*-rhodf` CSV, do not create anoth
 >
 > Recipe is installed into the `openshift-storage` namespace, which also hosts the CSI Addons Operator. If you have not installed the CSI Addons Operator on the cluster, first create the `openshift-storage` namespace and its Operator group as described in [Installing the CSI-Addons Operator](#installing-the-csi-addons-operator). Otherwise, both the check command above and the subscription fail, because the namespace does not exist.
 
-In the web console, Recipe is listed in the **Red Hat Operators** catalog source in OperatorHub under the name **Recipe**. The package name in the subscription is `recipe`.
+In the web console, Recipe is listed in the **Red Hat Operators** catalog source in the **Ecosystem → Software Catalog** page under the name **Recipe**. The package name in the subscription is `recipe`.
 
 To install Recipe from the web console:
 
-1. In the OpenShift console of the cluster where the DRPC is created, navigate to **Operators > OperatorHub**.
+1. In the OpenShift console of the cluster where the DRPC is created, navigate to **Ecosystem → Software Catalog**.
 2. In the **Filter by keyword** field, enter `Recipe`.
 3. Click the **Recipe** tile, and then click **Install**.
 4. On the **Install Operator** page, set the following options:
@@ -314,11 +314,11 @@ oc --context <managed-cluster-b> -n openshift-adp get csv
 
 If the `openshift-adp` namespace does not exist, or if the output does not contain an `oadp-operator` CSV, install the Operator as described in this section. If OADP is already installed, use the existing subscription and CSV instead of installing a second copy.
 
-In the web console, the Operator is listed in the **Red Hat Operators** catalog source in OperatorHub under the name **OADP Operator**. The package name in the subscription is `redhat-oadp-operator`.
+In the web console, the Operator is listed in the **Red Hat Operators** catalog source in the **Ecosystem → Software Catalog** page under the name **OADP Operator**. The package name in the subscription is `redhat-oadp-operator`.
 
 To install the Operator from the web console:
 
-1. Log in to the OpenShift console of managed cluster A, and navigate to **Operators > OperatorHub**.
+1. Log in to the OpenShift console of managed cluster A, and navigate to **Ecosystem → Software Catalog**.
 2. In the **Filter by keyword** field, enter `OADP`.
 3. Click the **OADP Operator** tile, and then click **Install**.
 4. On the **Install Operator** page, set the following options:
@@ -393,13 +393,13 @@ The `openshift-adp-controller-manager` pod must be running on both clusters. The
 
 The DF Multicluster Orchestrator Operator installs the DR orchestrator, the `ramen-hub-operator`, on the RHACM hub cluster. The DR orchestrator provides the `DRCluster`, `DRPolicy`, and `DRPlacementControl` custom resources and the `ramen-hub-operator-config` ConfigMap that the remaining sections of this guide configure and use.
 
-In the web console, the Operator is listed in the **Red Hat Operators** catalog source in OperatorHub under the name **DF Multicluster Orchestrator**. The package name in the subscription is `odf-multicluster-orchestrator`.
+In the web console, the Operator is listed in the **Red Hat Operators** catalog source in the **Ecosystem → Software Catalog** page under the name **DF Multicluster Orchestrator**. The package name in the subscription is `odf-multicluster-orchestrator`.
 
 Storage-agnostic DR requires only this Operator on the hub cluster. Do not install the storage stack, and do not create a `StorageCluster` resource, on the hub cluster.
 
 To install the Operator from the web console:
 
-1. Log in to the OpenShift console of the hub cluster, and navigate to **Operators > OperatorHub**.
+1. Log in to the OpenShift console of the hub cluster, and navigate to **Ecosystem → Software Catalog**.
 2. In the **Filter by keyword** field, enter `Multicluster Orchestrator`.
 3. Click the **DF Multicluster Orchestrator** tile, and then click **Install**.
 4. On the **Install Operator** page, set the following options:
@@ -1120,28 +1120,45 @@ ERROR	controller-runtime.source.Kind	if kind is a CRD, it should be installed be
 	 "error": "no matches for kind \"VolumeGroupSnapshotClass\" in version \"groupsnapshot.storage.openshift.io/v1beta1\""}
 ```
 
-The DR cluster Operator requires the `VolumeGroupSnapshotClass`, `VolumeGroupSnapshot`, and `VolumeGroupSnapshotContent` custom resource definitions in the `groupsnapshot.storage.openshift.io` API group. In a deployment that includes the storage stack, these CRDs are installed by the storage stack, which this guide excludes, and they are not provided by the CSI-Addons Operator or any other component of the storage-agnostic installation.
+The DR cluster Operator requires the `VolumeGroupSnapshotClass`, `VolumeGroupSnapshot`, and `VolumeGroupSnapshotContent` custom resource definitions in the `groupsnapshot.storage.openshift.io` API group. In a deployment that includes the storage stack, these CRDs are installed by the storage stack, which this guide excludes, and they are not installed by the CSI-Addons Operator. Install the CRDs with the **Snapshot Controller** Operator (`odf-external-snapshotter-operator`), which is the Red Hat build of the `external-snapshotter` project and owns exactly these three CRDs. Like the CSI-Addons Operator, the Snapshot Controller Operator does not install a `StorageCluster` or the storage stack, and the volume group snapshot APIs are not used by the PowerStore asynchronous workflow in this guide.
 
-Until this is fixed in the DR cluster Operator, install the CRDs manually on both managed clusters from the Red Hat `external-snapshotter` repository:
+> **Note**
+>
+> The Snapshot Controller Operator is not shown in the **Ecosystem → Software Catalog** page of the web console, because it is a non-standalone Operator that OpenShift Data Foundation normally installs as a dependency of the storage stack. Install it by applying the subscription shown in this section.
 
-```shell
-for f in groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
-         groupsnapshot.storage.openshift.io_volumegroupsnapshotcontents.yaml \
-         groupsnapshot.storage.openshift.io_volumegroupsnapshots.yaml; do
-  curl -fsS -O "https://raw.githubusercontent.com/red-hat-storage/external-snapshotter/master/client/config/crd/$f"
-done
+On each managed cluster, apply the following subscription. If you have not installed the CSI-Addons Operator on the cluster, first create the `openshift-storage` namespace and its Operator group as described in [Installing the CSI-Addons Operator](#installing-the-csi-addons-operator). Otherwise, apply only the subscription:
 
-oc --context <managed-cluster-a> apply \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotcontents.yaml \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshots.yaml
-oc --context <managed-cluster-b> apply \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotclasses.yaml \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshotcontents.yaml \
-  -f groupsnapshot.storage.openshift.io_volumegroupsnapshots.yaml
+```yaml
+apiVersion: operators.coreos.com/v1alpha1
+kind: Subscription
+metadata:
+  name: odf-external-snapshotter-operator
+  namespace: openshift-storage
+spec:
+  channel: stable-4.22
+  installPlanApproval: Automatic
+  name: odf-external-snapshotter-operator
+  source: redhat-operators
+  sourceNamespace: openshift-marketplace
 ```
 
-The operator recovers on its next restart; no manual restart is required. It then reconciles the `DRClusterConfig` resource. No other resources must be created; the volume group snapshot APIs are not used by the PowerStore asynchronous workflow in this guide.
+Verify the installation:
+
+```shell
+oc --context <managed-cluster-a> -n openshift-storage get csv | grep odf-external-snapshotter
+oc --context <managed-cluster-b> -n openshift-storage get csv | grep odf-external-snapshotter
+
+oc --context <managed-cluster-a> get crd \
+  volumegroupsnapshotclasses.groupsnapshot.storage.openshift.io
+oc --context <managed-cluster-b> get crd \
+  volumegroupsnapshotclasses.groupsnapshot.storage.openshift.io
+```
+
+> **Important**
+>
+> Do not install the CRDs from the upstream `red-hat-storage/external-snapshotter` GitHub repository. The subscription installs the supported Red Hat build of the same component and keeps it updated within the channel.
+
+The DR cluster Operator recovers on its own retry loop after the CRDs are created; no manual restart is required. It then reconciles the `DRClusterConfig` resource.
 
 ### No matching replication class {#troubleshoot-replication-class}
 
