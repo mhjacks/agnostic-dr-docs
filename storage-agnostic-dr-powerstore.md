@@ -1,6 +1,6 @@
 # Configuring storage-agnostic disaster recovery for OpenShift workloads [Technology Preview]
 
-This guide describes how to configure storage-agnostic disaster recovery (DR) for stateful OpenShift workloads by using the CSI-Addons VolumeGroupReplication APIs. The Technology Preview scope is Dell PowerStore block storage in asynchronous (Async) mode.
+This guide describes how to configure storage-agnostic disaster recovery (DR) for OpenShift workloads by using the CSI-Addons VolumeGroupReplication APIs. The Technology Preview scope is Dell PowerStore block storage in asynchronous (Async) mode. The documented use case is disaster recovery for OpenShift Virtualization virtual machines (VMs): the virtual machine disks are PersistentVolumeClaims (PVCs) on PowerStore block storage that are replicated as a volume group between the two arrays, and the VM, VMI, and related resources are captured and recovered by Kubernetes object protection.
 
 > **Important**
 >
@@ -10,6 +10,8 @@ This guide describes how to configure storage-agnostic disaster recovery (DR) fo
 > * Asynchronous replication with a non-zero recovery point objective (RPO).
 > * Two managed OpenShift clusters and one Red Hat Advanced Cluster Management (RHACM) hub cluster.
 > * Only `VolumeGroupReplicationClass` is supported for Dell PowerStore; `VolumeReplicationClass` has a known issue.
+> * Disaster recovery for OpenShift Virtualization virtual machines. Both managed applications, which are deployed through an RHACM Subscription and Placement or a GitOps ApplicationSet, and discovered applications, which are deployed directly on a managed cluster, are supported. See [Managed and discovered applications](#managed-discovered-apps).
+> * Removing DR protection does not clean up the PowerStore volume groups, protection policies, and replication sessions of the protected workload. See [Removing DR protection from an application](#removing-dr-protection).
 > * After a failover, deleting workload PVCs on the cluster that previously hosted the application can leave its PVs stuck in a delete retry loop while the volumes are still the replication destination. See [Old-site PVs are stuck deleting after failover](#troubleshoot-pv-stuck-deleting).
 >
 > It does not include PowerStore Metro or synchronous replication, Dell CSM-DR, or `DellCSIReplicationGroup` workflows.
@@ -27,7 +29,8 @@ Storage-agnostic DR on Dell PowerStore uses the following components:
 - **Red Hat Advanced Cluster Management (RHACM):** manages the hub and the two managed OpenShift clusters.
 - **OpenShift DR:** creates and manages `DRPolicy`, `DRPlacementControl`, and `VolumeReplicationGroup` resources. There is a hub DR operator and each managed cluster also runs a cluster DR operator.
 - **CSI-Addons controller:** provides the cluster-side `VolumeGroupReplicationClass`, `VolumeGroupReplication`, and `VolumeGroupReplicationContent` APIs.
-- **OpenShift API for Data Protection / OADP:** backs up and restores Kubernetes objects of interest for Virtual Machines.
+- **Recipe:** provides the `Recipe` custom resource, which defines the Kubernetes objects that are captured and recovered for a protected workload, such as the VM, VMI, and related resources of a virtual machine. The Recipe custom resource definition (CRD) is required for the DR cluster Operator to run. See [Installing Recipe for Kubernetes object protection](#installing-recipe-for-k8s-object-protection).
+- **OpenShift API for Data Protection / OADP:** deploys Velero, which backs up and restores the Kubernetes objects of the protected workload. OADP is required for Kubernetes object protection. See [Installing OADP for application backup and restore](#installing-oadp-for-app-backup-restore).
 - **Dell CSI Driver for PowerStore 1.19.0 or later:** exposes PowerStore volume and volume-group replication operations through CSI-Addons.
 - **PowerStore remote systems and replication sessions:** replicate one or more PowerStore volume groups from the source array to the target array.
 
@@ -72,14 +75,37 @@ Replication flows in one direction at a time. When you fail over or relocate the
 After you create a `DRPlacementControl` (DRPC), OpenShift DR selects the PVCs by using the DRPC `pvcSelector`, selects the matching `VolumeGroupReplicationClass` by using the storage class provisioner, labels, and `schedulingInterval`, labels the PVCs with `ramendr.openshift.io/consistency-group`, and creates a `VolumeGroupReplication` resource in the application namespace. You are responsible for creating and labeling the storage class and the replication class. Do not create `VolumeGroupReplication` or `VolumeGroupReplicationContent` resources manually: manually created resources do not include the ownership labels and annotations that OpenShift DR sets on the resources it creates, so OpenShift DR cannot manage them correctly, for example their replication state is not updated during failover and relocation. Manually created group resources are untested and unsupported in this Technology Preview.
 
 > **Important**
-> 
+>
 > You are responsible for creating and labeling the storage class and the replication class. OpenShift DR manages the resulting group resources.
+
+### Managed and discovered applications {#managed-discovered-apps}
+
+Storage-agnostic DR supports the following application types:
+
+- **Managed applications** are deployed and managed by RHACM or GitOps. The application is deployed on a managed cluster through an RHACM Subscription and a Placement, or through an Argo CD ApplicationSet, and RHACM or GitOps controls its lifecycle. OpenShift DR moves the application between the clusters that the DR policy defines. The example procedures in this guide use a managed application. See [Protecting an application](#protect-app).
+- **Discovered applications** are deployed directly on one of the managed clusters, for example by using `oc apply`, the OpenShift Virtualization console, or Helm. RHACM can discover and display these applications, but it does not manage their lifecycle.
+
+Both application types are supported in this Technology Preview, including virtual machines that are deployed by either method.
+
+Discovered applications require Kubernetes object protection on the DRPC (`spec.kubeObjectProtection`), because there is no RHACM or GitOps source of truth from which to redeploy them. OpenShift DR recovers the Kubernetes objects of the application, such as the VM, VMI, and related resources, from the S3 store. Kubernetes object protection requires the Recipe and OADP components, and it uses the Velero instance that the `DataProtectionApplication` resource deploys. See [Installing Recipe for Kubernetes object protection](#installing-recipe-for-k8s-object-protection) and [Installing OADP for application backup and restore](#installing-oadp-for-app-backup-restore).
+
+To enroll a discovered application, use the **Enroll application** control on the **Protected applications** page of the hub console. The `DRPlacementControl` (DRPC) and Placement resources for a discovered application are created in the `openshift-dr-ops` namespace on the hub cluster.
+
+For virtual machines, you can also manage DR protection for individual VMs or groups of VMs from the **Virtual machines** page of the RHACM console: select **Fleet Virtualization** in the left navigation menu, select the virtual machine, and click **Actions → Manage disaster recovery**. Each virtual machine receives its own DRPC, so virtual machines in the same namespace can fail over and relocate independently. This flow requires the OpenShift Virtualization Operator on the hub cluster.
+
+> **Note**
+>
+> The virtual machine to be protected must be created and running in a namespace on a managed cluster. Confirm that it has reached the **Running** state before you enroll it or trigger a failover or relocation for it.
+
+For detailed procedures for protecting discovered applications and for granular DR for virtual machines, see the Red Hat DR guide listed in the "Additional resources" section.
 
 ## Prerequisites {#prereqs}
 
 - You have installed and configured an RHACM hub cluster that manages two OpenShift Container Platform clusters.
 - You have installed the DF Multicluster Orchestrator Operator on the hub cluster. This provides the DR orchestrator on the hub cluster. See [Installing the DF Multicluster Orchestrator on the hub cluster](#installing-df-mc-orchestrator-on-hub-cluster) for instructions.  <!-- If we have included the procedure for this, it's part of the procedure, not a prerequisite. -->
 - You have installed the CSI-Addons Operator on both managed clusters. See [Installing the CSI-Addons Operator](#installing-the-csi-addons-operator) for instructions.  <!-- If we have included the procedure for this, it's part of the procedure, not a prerequisite. -->
+- You have installed the Recipe Operator and the OADP Operator on both managed clusters. See [Installing Recipe for Kubernetes object protection](#installing-recipe-for-k8s-object-protection) and [Installing OADP for application backup and restore](#installing-oadp-for-app-backup-restore) for instructions.
+- You have installed the OpenShift Virtualization Operator on both managed clusters, and on the hub cluster if you use the **Fleet Virtualization** console to manage DR for virtual machines. The protected workloads are virtual machines whose disk PVCs are replicated between the PowerStore arrays.
 - You have **not** installed OpenShift Data Foundation (ODF), a `StorageCluster`, or Ceph on the hub or the managed clusters.
 - You have installed the Dell CSI Driver for PowerStore version 1.19.0 or later on both managed clusters.
 - Both PowerStore arrays are configured as remote systems of each other.
@@ -234,12 +260,15 @@ oc --context <managed-cluster-b> get crd \
 
 ## Installing Recipe for Kubernetes object protection {#installing-recipe-for-k8s-object-protection}
 
-Install Recipe only if your DRPC uses `spec.kubeObjectProtection` and refers to a `Recipe` custom resource. Recipe is optional for DR configurations that protect only PersistentVolumeClaims.
+Install the Recipe Operator on both managed clusters. The `recipes.ramendr.openshift.io` custom resource definition (CRD) that the Operator installs is required: when the DR cluster operator starts, it begins watching `Recipe` resources, and if the CRD is missing, the `ramen-dr-cluster-operator` pod in `openshift-dr-system` enters a `CrashLoopBackOff` state. The failure pattern is the same as the one that is described in [DR cluster Operator fails to start on managed clusters](#troubleshoot-operator-fails-to-start). Install Recipe on both managed clusters before you create the `DRCluster` resources, which deploy the DR cluster operator.
 
-On the clusters that the DRPC will manage, first determine whether Recipe is already installed:
+Recipe is also used functionally: a `Recipe` custom resource defines the Kubernetes objects that are captured and recovered for a workload whose DRPC uses `spec.kubeObjectProtection`, such as the VM, VMI, and related resources of a virtual machine. See [Managed and discovered applications](#managed-discovered-apps).
+
+On both managed clusters, first determine whether Recipe is already installed:
 
 ```shell
-oc -n openshift-storage get csv
+oc --context <managed-cluster-a> -n openshift-storage get csv
+oc --context <managed-cluster-b> -n openshift-storage get csv
 ```
 
 If the output already contains a `recipe.v4.22.*-rhodf` CSV, do not create another Recipe subscription. If Recipe is absent, install the Recipe Operator version 4.22 from `redhat-operators`.
@@ -252,7 +281,7 @@ In the web console, Recipe is listed in the **Red Hat Operators** catalog source
 
 To install Recipe from the web console:
 
-1. In the OpenShift console of the cluster where the DRPC is created, navigate to **Ecosystem → Software Catalog**.
+1. In the OpenShift console of managed cluster A, navigate to **Ecosystem → Software Catalog**.
 2. In the **Filter by keyword** field, enter `Recipe`.
 3. Click the **Recipe** tile, and then click **Install**.
 4. On the **Install Operator** page, set the following options:
@@ -260,6 +289,7 @@ To install Recipe from the web console:
    - **Installation mode:** **A specific namespace on the cluster**, and select `openshift-storage` as the installed namespace
    - **Update approval:** **Automatic**
 5. Click **Install**, and wait for the **Recipe** Operator to show status **Succeeded** on the **Installed Operators** page in the `openshift-storage` project.
+6. Repeat these steps on managed cluster B.
 
 To install Recipe from the CLI, apply the following subscription:
 
@@ -281,9 +311,14 @@ spec:
 Verify the installation:
 
 ```shell
-oc -n openshift-storage get subscription recipe
-oc -n openshift-storage get csv | grep recipe
-oc get crd recipes.ramendr.openshift.io
+oc --context <managed-cluster-a> -n openshift-storage get subscription recipe
+oc --context <managed-cluster-b> -n openshift-storage get subscription recipe
+
+oc --context <managed-cluster-a> -n openshift-storage get csv | grep recipe
+oc --context <managed-cluster-b> -n openshift-storage get csv | grep recipe
+
+oc --context <managed-cluster-a> get crd recipes.ramendr.openshift.io
+oc --context <managed-cluster-b> get crd recipes.ramendr.openshift.io
 ```
 
 > **Note**
@@ -296,14 +331,13 @@ oc get crd recipes.ramendr.openshift.io
 
 ## Installing OADP for application backup and restore {#installing-oadp-for-app-backup-restore}
 
-Install the OpenShift API for Data Protection (OADP) Operator only if you also want Velero-based application backup and restore on the managed clusters. OADP is not installed by the DF Multicluster Orchestrator Operator that provides the DR orchestrator, and it is not required by the DR workflows in this guide:
+Install the OpenShift API for Data Protection (OADP) Operator on both managed clusters, and create a `DataProtectionApplication` resource on each. OADP is required:
 
-- Persistent data protection uses the CSI-Addons `VolumeGroupReplication` APIs.
-- Kubernetes object protection, when the DRPC uses `spec.kubeObjectProtection`, is provided by Recipe, as described earlier in this document.
+- The DR cluster operator watches the Velero custom resources during startup. If the Velero CRDs are missing because the OADP Operator is not installed, the `ramen-dr-cluster-operator` pod in `openshift-dr-system` enters a `CrashLoopBackOff` state. The failure pattern is the same as the one that is described in [DR cluster Operator fails to start on managed clusters](#troubleshoot-operator-fails-to-start). Install OADP on both managed clusters before you create the `DRCluster` resources, which deploy the DR cluster operator.
+- Kubernetes object protection uses the Velero instance that OADP deploys to back up and restore the Kubernetes objects of a protected workload, such as the VM, VMI, and related resources of a virtual machine. Recipe defines which objects are captured; Velero performs the capture and the recovery.
+- Discovered applications cannot be redeployed from RHACM or GitOps, so they always require Kubernetes object protection. See [Managed and discovered applications](#managed-discovered-apps).
 
-The Red Hat DR guide also requires OADP and a `DataProtectionApplication` resource on the managed clusters when protecting discovered applications, which are applications that are not deployed through an RHACM Placement or a GitOps ApplicationSet. That flow is not covered in this guide.
-
-Installing the Operator does not deploy Velero. Velero is deployed when you create a `DataProtectionApplication` custom resource in the `openshift-adp` namespace. For the supported backup storage providers and the `DataProtectionApplication` configuration reference, see the OADP documentation listed in the "Additional resources" section.
+OADP is not installed by the DF Multicluster Orchestrator Operator that provides the DR orchestrator.
 
 On each managed cluster, first determine whether OADP is already installed:
 
@@ -378,7 +412,45 @@ oc --context <managed-cluster-a> -n openshift-adp get pods
 oc --context <managed-cluster-b> -n openshift-adp get pods
 ```
 
-The `openshift-adp-controller-manager` pod must be running on both clusters. The `velero` pod is created only after you create a `DataProtectionApplication` resource.
+The `openshift-adp-controller-manager` pod must be running on both clusters.
+
+### Creating the DataProtectionApplication {#oadp-dpa}
+
+Installing the Operator does not deploy Velero. Velero is deployed when you create a `DataProtectionApplication` custom resource in the `openshift-adp` namespace. Create the following resource on managed cluster A and managed cluster B:
+
+```yaml
+apiVersion: oadp.openshift.io/v1alpha1
+kind: DataProtectionApplication
+metadata:
+  labels:
+    app.kubernetes.io/component: velero
+  name: velero
+  namespace: openshift-adp
+spec:
+  backupImages: false
+  configuration:
+    nodeAgent:
+      enable: false
+      uploaderType: kopia
+    velero:
+      defaultPlugins:
+        - openshift
+        - aws
+        - kubevirt
+      noDefaultBackupLocation: true
+```
+
+The `aws` plugin supports S3-compatible object stores, and the `kubevirt` plugin is required for backing up and restoring virtual machine resources. A default backup location is not configured: OpenShift DR distributes the S3 credentials of the DR configuration to the `openshift-adp` namespace and manages the backup storage that Kubernetes object protection uses. For the supported backup storage providers and the full `DataProtectionApplication` configuration reference, see the OADP documentation listed in the "Additional resources" section.
+
+Verify that the `DataProtectionApplication` resource is created and that the `velero` pod is running on both clusters:
+
+```shell
+oc --context <managed-cluster-a> -n openshift-adp get dpa
+oc --context <managed-cluster-b> -n openshift-adp get dpa
+
+oc --context <managed-cluster-a> -n openshift-adp get pods
+oc --context <managed-cluster-b> -n openshift-adp get pods
+```
 
 > **Important**
 >
@@ -823,7 +895,7 @@ Repeat for managed cluster B. All controller fields are required. In RHACM 5.0, 
 >
 > Keep `applicationManager` enabled if you deploy the protected application through an RHACM Subscription and a Placement, as described in [Protecting an application](#protect-app). The `applicationManager` add-on deploys Subscription-based applications on the managed cluster. If it is disabled, the Subscription is propagated to the managed cluster, but the application is not deployed. You can disable `applicationManager` only when every protected application is deployed through a GitOps ApplicationSet.
 
-The `ramen-s3-secret-*` policies must report `Compliant` after the add-on is running. The `vramen-s3-secret-*` policies distribute the same credentials in the Velero format and remain `NonCompliant` until the OADP Operator and its `openshift-adp` namespace exist on the managed cluster. This is expected when OADP is not installed.
+The `ramen-s3-secret-*` policies must report `Compliant` after the add-on is running. The `vramen-s3-secret-*` policies distribute the same credentials in the Velero format and remain `NonCompliant` until the OADP Operator and its `openshift-adp` namespace exist on the managed cluster, as described in [Installing OADP for application backup and restore](#installing-oadp-for-app-backup-restore).
 
 ### Verifying the S3 profile configuration {#s3-storage-verify}
 
@@ -925,6 +997,8 @@ Wait for a `Validated` condition with status `True`.
 2. Verify that every PVC that must be replicated:
    - Uses the `powerstore-block` storage class.
    - Has a label that matches the DRPC `pvcSelector`, for example `app: my-app`.
+
+   For a virtual machine workload, these PVCs are the virtual machine disk claims that the `VirtualMachine` resource or its DataVolumes create.
 3. Create the DRPC on the hub cluster. You can create and update DRPC resources from the OpenShift console by using the console's `DRPlacementControl` custom-resource view, or by applying the YAML shown in this step. The required field values are the same in either method:
 
    ```yaml
@@ -952,6 +1026,10 @@ Wait for a `Validated` condition with status `True`.
 > **Important**
 >
 > Do not add a `resync-on-primary` label to the DRPC. The required label is `ramendr.openshift.io/resync-on-primary: "true"` on the `VolumeGroupReplicationClass`, as shown earlier in this document.
+
+> **Note**
+>
+> If the workload is a discovered application, or if it requires Kubernetes object protection for its resources, add `spec.kubeObjectProtection` to the DRPC. Discovered applications always require it. See [Managed and discovered applications](#managed-discovered-apps).
 
 Monitor the DRPC:
 
@@ -1023,7 +1101,7 @@ You can also start these operations from the **Applications** page of the RHACM 
 
 > **Note**
 >
-> This guide covers only the **Failover** and **Relocate** controls. The page also includes controls for enrolling an application in DR protection and for removing DR protection, which are not covered in this guide.
+> This guide covers the **Failover** and **Relocate** controls. The page also includes an **Enroll application** control, which is used to enroll discovered applications in DR protection, as described in [Managed and discovered applications](#managed-discovered-apps), and a control for removing DR protection, which is described in [Removing DR protection from an application](#removing-dr-protection).
 
 ### Editing the DRPC in the custom-resource view {#perform-dr-crd-view}
 
@@ -1108,6 +1186,63 @@ oc --context <hub-cluster> -n <application-namespace> patch drpc my-app-drpc \
   -p '{"spec":{"action":"Relocate","failoverCluster":"<managed-cluster-a>"}}'
 ```
 
+### Removing DR protection from an application {#removing-dr-protection}
+
+Remove DR protection when a workload no longer requires DR, for example before decommissioning it or moving it out of the DR policy. Removing protection does not delete the workload itself: the virtual machine or the application deployment keeps running on the cluster that currently hosts it.
+
+To remove DR protection, delete the DRPC on the hub cluster, or use the remove-protection control on the **Protected applications** page of the hub console. For a virtual machine that was enrolled from the **Virtual machines** page, you can also use its **Remove DR** control. For a discovered application, the DRPC and its Placement are in the `openshift-dr-ops` namespace on the hub cluster:
+
+```shell
+oc --context <hub-cluster> -n openshift-dr-ops get drpc,placements
+```
+
+Deleting the DRPC removes the `VolumeReplicationGroup` (VRG) resources that the DRPC created on the managed clusters, which in turn removes the `VolumeGroupReplication` (VGR) and `VolumeGroupReplicationContent` resources.
+
+> **Important**
+>
+> In this Technology Preview, the PowerStore resources of the workload are not cleaned up when DR protection is removed: the volume groups on both arrays, their protection policies, and the replication sessions can remain in place and continue to consume array resources. You must remove them manually in PowerStore Manager. To identify the volume groups, you need the PowerStore volume group IDs, which are recorded in the `VolumeGroupReplication` and `VolumeGroupReplicationContent` resources. These Kubernetes resources are deleted when DR protection is removed, so save copies of them before you delete the DRPC.
+
+To remove DR protection and clean up the PowerStore resources:
+
+1. On the managed cluster that currently hosts the workload, and on the peer cluster, save the `VolumeGroupReplication` and `VolumeGroupReplicationContent` resources of the workload:
+
+   ```shell
+   oc --context <managed-cluster-a> -n <application-namespace> get volumegroupreplication -o yaml > vgr-managed-cluster-a.yaml
+   oc --context <managed-cluster-a> get volumegroupreplicationcontents -o yaml > vgrcontent-managed-cluster-a.yaml
+   oc --context <managed-cluster-b> -n <application-namespace> get volumegroupreplication -o yaml > vgr-managed-cluster-b.yaml
+   oc --context <managed-cluster-b> get volumegroupreplicationcontents -o yaml > vgrcontent-managed-cluster-b.yaml
+   ```
+
+   If multiple protected workloads exist, the `VolumeGroupReplicationContent` resources of this workload are the ones that the saved `VolumeGroupReplication` resources reference in `spec.volumeGroupReplicationContentName`.
+
+2. Record the PowerStore volume group IDs from the saved resources:
+
+   - The `spec.volumeGroupReplicationHandle` field of each `VolumeGroupReplicationContent` is the volume group ID on the array that serves the cluster where the resource was saved.
+   - The `status.destinationVolumeGroupID` field of the primary-side `VolumeGroupReplicationContent` is the volume group ID on the peer array.
+   - The `spec.volumeGroupAttributes` field records the driver-reported volume group name and the source and target arrays.
+
+   To print the group IDs of all volume group replication contents on a cluster:
+
+   ```shell
+   oc --context <managed-cluster-a> get volumegroupreplicationcontents \
+     -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.volumeGroupReplicationHandle}{"\t"}{.status.destinationVolumeGroupID}{"\n"}{end}'
+   ```
+
+3. Remove DR protection by deleting the DRPC, as shown earlier in this section, and wait until the VRG, VGR, and `VolumeGroupReplicationContent` resources are gone on both managed clusters.
+
+4. In PowerStore Manager, on each array, remove the volume groups of the workload:
+
+   1. Under **Storage > Volume Groups**, locate the volume group by its recorded ID or name, and confirm that it belongs to the workload before you continue.
+   2. Remove the protection policy from the volume group. This removes the replication rule and ends the replication session between the two volume groups.
+   3. Delete the volume group, and delete its member volumes if they are no longer needed.
+   4. Delete the protection policy itself if no other workload uses it.
+
+   Remove the volume group on the array that is the replication source first. A destination volume group cannot be deleted while its replication session is still live, so the source-side group must be removed first.
+
+> **Note**
+>
+> The volume group names on the arrays start with the `volumeGroupPrefix` that is configured in the replication class, for example `powerstore-dr`. You can use the prefix to locate the volume groups in PowerStore Manager, but the IDs from the saved resources identify them unambiguously.
+
 ## Troubleshooting {#troubleshoot}
 
 ### DR cluster Operator fails to start on managed clusters {#troubleshoot-operator-fails-to-start}
@@ -1159,6 +1294,8 @@ oc --context <managed-cluster-b> get crd \
 > Do not install the CRDs from the upstream `red-hat-storage/external-snapshotter` GitHub repository. The subscription installs the supported Red Hat build of the same component and keeps it updated within the channel.
 
 The DR cluster Operator recovers on its own retry loop after the CRDs are created; no manual restart is required. It then reconciles the `DRClusterConfig` resource.
+
+The DR cluster Operator also watches `Recipe` resources and the Velero resources. If the `recipes.ramendr.openshift.io` CRD is missing, or if the Velero CRDs, for example `backups.velero.io` and `backupstoragelocations.velero.io`, are missing, the pod crash-loops with the same `if kind is a CRD, it should be installed before calling Start` errors, naming `Recipe.ramendr.openshift.io` or a `velero.io` kind. The Recipe CRD is installed by the Recipe Operator, and the Velero CRDs are installed by the OADP Operator. Like the Snapshot Controller Operator, neither of these Operators installs a `StorageCluster` or the storage stack. Install them on both managed clusters as described in [Installing Recipe for Kubernetes object protection](#installing-recipe-for-k8s-object-protection) and [Installing OADP for application backup and restore](#installing-oadp-for-app-backup-restore), before you create the `DRCluster` resources that deploy the DR cluster Operator.
 
 ### No matching replication class {#troubleshoot-replication-class}
 
