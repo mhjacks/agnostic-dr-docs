@@ -55,7 +55,7 @@ After you create a `DRPlacementControl` (DRPC), OpenShift DR selects the PVCs by
 2. The OpenShift Virtualization operator is installed on the hub and both managed clusters. The protected workloads are virtual machines whose disk PVCs are replicated between the PowerStore arrays.
 3. The S3 object store must be reachable over HTTPS from the hub and both managed clusters, with a separate bucket per managed cluster and an access key ID and secret access key for each bucket. For production, use AWS S3 or a Red Hat Ceph Storage RADOS Gateway. MinIO is not supported for production.
 4. Plan an asynchronous RPO. This article uses a five-minute RPO.
-5. On both PowerStore arrays, add the peer array as a remote system, and verify that the remote systems are reachable and the data connection state is `Complete`. Record each array's global ID (as configured in the CSI driver array secret) and the remote-system name shown in PowerStore Manager.
+5. On both PowerStore arrays, add the peer array as a remote system, and verify that the remote systems are reachable and the data connection state is `Complete`. Record each array's global ID (the local array's global ID is configured in the CSI driver array secret) and the remote-system name shown in PowerStore Manager.
 
 > **Note**: The driver creates the PowerStore volume group, protection policy, and replication rule when the `VolumeGroupReplication` resource is reconciled. You do not need to pre-create a protection policy. Supported PowerStore asynchronous RPO values are `Five_Minutes`, `Fifteen_Minutes`, `Thirty_Minutes`, `One_Hour`, `Six_Hours`, `Twelve_Hours`, and `One_Day`. The first synchronization of a newly protected volume group can exceed the configured RPO.
 
@@ -253,7 +253,7 @@ oc --context <managed-cluster-b> -n openshift-adp get dpa,pods
 
 Install the Dell CSI Driver for PowerStore 1.19.0 or later on both managed clusters by following Dell's OpenShift PowerStore CSI Operator installation guide (see Additional details).
 
-> **Note**: Configure the driver's array secret on each managed cluster to include both PowerStore arrays: the local array that serves the cluster's volumes, and the remote array that holds the replicated volume group. Volume group replication operations, including the cleanup that follows the removal of DR protection (step 12), require the driver on both managed clusters to reach both arrays.
+> **Note**: Configure the driver's array secret on each managed cluster with the local PowerStore array only: the array that serves the cluster's volumes. Do not include the remote array in the driver configuration. In some environments, the remote array is not accessible from the local cluster, and including it in the configuration causes the driver to fail at startup.
 
 When you install or update the Dell `ContainerStorageModule` custom resource, explicitly disable legacy CSM-DR and enable CSI-Addons replication:
 
@@ -318,7 +318,7 @@ spec:
   provisioner: csi-powerstore.dellemc.com
   parameters:
     schedulingInterval: 5m
-    ramendr.openshift.io/accessibleTopology: '[{"csi-powerstore.dellemc.com/10.46.48.20-nvmetcp":"true"},{"csi-powerstore.dellemc.com/10.46.48.35-nvmetcp":"true"}]'
+    ramendr.openshift.io/accessibleTopology: <powerstore-a-accessible-topology>
     replication.storage.dell.com/sourceArray: <powerstore-a-global-id>
     replication.storage.dell.com/targetArray: <powerstore-b-global-id>
     replication.storage.dell.com/remoteSystem: <powerstore-b-name>
@@ -331,28 +331,31 @@ On managed cluster B, create the same resources with these changes:
 
 - `ramendr.openshift.io/storageid: powerstore-b` on both resources
 - `arrayID: <powerstore-b-global-id>`
+- `ramendr.openshift.io/accessibleTopology: <powerstore-b-accessible-topology>`
 - `replication.storage.dell.com/sourceArray: <powerstore-b-global-id>`
 - `replication.storage.dell.com/targetArray: <powerstore-a-global-id>`
 - `replication.storage.dell.com/remoteSystem: <powerstore-a-name>`
 
-Keep the class name, `groupreplicationid`, `resync-on-primary` label, `schedulingInterval`, RPO, mode, and the `ramendr.openshift.io/accessibleTopology` parameter the same on both clusters.
+Keep the class name, `groupreplicationid`, `resync-on-primary` label, `schedulingInterval`, RPO, and mode the same on both clusters.
 
 Key requirements:
 
 - `schedulingInterval` must exactly match `DRPolicy.spec.schedulingInterval` (OpenShift DR uses it to select the class).
 - `ramendr.openshift.io/resync-on-primary: "true"` is required on every `VolumeGroupReplicationClass` used for PowerStore group replication. Do not set the corresponding label on the DRPC.
-- `ramendr.openshift.io/accessibleTopology` is required on both clusters, and its value must contain the topology keys of both PowerStore arrays, as reported by the PowerStore driver in the `CSINode` resources; without it, restored PVs keep the node affinity of the peer cluster and the recovered workload cannot start.
+- `ramendr.openshift.io/accessibleTopology` is required on both clusters, and its value must contain the topology keys of the PowerStore arrays attached to the nodes in the managed cluster, as reported by the PowerStore driver in the `CSINode` resources; without it, restored PVs keep the node affinity of the peer cluster and the recovered workload cannot start.
 - The storage class and the replication class on the same cluster must use the same `ramendr.openshift.io/storageid` value; peer clusters must use the same `groupreplicationid`.
 - `spec.provisioner` and `spec.parameters` are immutable. To change the RPO, remote system, or scheduling interval, create a new class and update the storage-class labels and DR policy.
 - Do not use the `replication.storage.dell.com/isReplicationEnabled`, `remoteStorageClassName`, or `remoteClusterID` storage-class parameters from Dell CSM-DR.
 - Do not use `VolumeReplicationClass` with Dell PowerStore in this Technology Preview.
 
-The `ramendr.openshift.io/accessibleTopology` parameter is required. When OpenShift DR restores a PersistentVolume (PV) from the S3 store, it replaces the restored PV's required node affinity with a node selector derived from this parameter; without it, the restored PV keeps the node affinity of the cluster that previously hosted the workload, which typically does not match the nodes of the peer cluster, and the recovered workload cannot start. The value is a JSON array of node-label objects; objects are ORed, key-value pairs within an object are ANDed. The value must contain the topology keys of both PowerStore arrays: the driver on each managed cluster is configured with both arrays, and the volume that a restored PV refers to can reside on either of them. To determine the keys, inspect the `CSINode` resources on the managed cluster: the PowerStore driver reports one topology key per array that a node can access, for example `csi-powerstore.dellemc.com/10.46.48.20-nvmetcp`, in `spec.drivers[].topologyKeys`:
+The `ramendr.openshift.io/accessibleTopology` parameter is required. When OpenShift DR restores a PersistentVolume (PV) from the S3 store, it replaces the restored PV's required node affinity with a node selector derived from this parameter; without it, the restored PV keeps the node affinity of the cluster that previously hosted the workload, which typically does not match the nodes of the peer cluster, and the recovered workload cannot start. The value is a JSON array of node-label objects; objects are ORed, key-value pairs within an object are ANDed. The value must contain the topology keys of the PowerStore arrays attached to the nodes in the managed cluster. To determine the value for `<powerstore-a-accessible-topology>` and `<powerstore-b-accessible-topology>`, inspect the `CSINode` resources on the managed cluster: the PowerStore driver reports one topology key per array that a node can access, for example `csi-powerstore.dellemc.com/10.46.48.20-nvmetcp`, in `spec.drivers[].topologyKeys`:
 
 ```shell
 oc --context <managed-cluster-a> get csinode \
   -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.drivers[?(@.name=="csi-powerstore.dellemc.com")].topologyKeys}{"\n"}{end}'
 ```
+
+For example, where the arrays attached to the nodes of the cluster report the keys `csi-powerstore.dellemc.com/10.46.48.20-nvmetcp` and `csi-powerstore.dellemc.com/10.46.48.35-nvmetcp`:
 
 ```yaml
     ramendr.openshift.io/accessibleTopology: '[{"csi-powerstore.dellemc.com/10.46.48.20-nvmetcp":"true"},{"csi-powerstore.dellemc.com/10.46.48.35-nvmetcp":"true"}]'
@@ -626,7 +629,7 @@ Remove DR protection when a workload no longer requires DR. Removing protection 
 
 > **Important**: In this Technology Preview, the PowerStore resources of the workload are not cleaned up when DR protection is removed: the volume groups on both arrays, their protection policies, and the replication sessions can remain in place and continue to consume array resources. You must remove them manually in PowerStore Manager, and you need the PowerStore volume group IDs, which are recorded in the VGR and `VolumeGroupReplicationContent` resources. These Kubernetes resources are deleted when DR protection is removed, so save copies of them before you begin.
 
-> **Note**: When DR protection is removed, the volume group is left on the secondary array, and this is where the cleanup must happen. On the cluster that is the replication secondary, PVs are left that are members of that volume group, and the reclaim policy of these PVs cannot take effect while the volume group exists on the secondary array. Delete the volume group manually on the secondary array; the reclaim policy then takes effect, for example, with a reclaim policy of `Delete`, the PVs and their volumes are deleted. This behavior is a known issue in this Technology Preview and is expected to be fixed in the generally available release. Volume group operations, including this cleanup, require the driver on both managed clusters to reach both arrays (see step 5).
+> **Note**: When DR protection is removed, the volume group is left on the secondary array, and this is where the cleanup must happen. On the cluster that is the replication secondary, PVs are left that are members of that volume group, and the reclaim policy of these PVs cannot take effect while the volume group exists on the secondary array. Delete the volume group manually on the secondary array; the reclaim policy then takes effect, for example, with a reclaim policy of `Delete`, the PVs and their volumes are deleted. This behavior is a known issue in this Technology Preview and is expected to be fixed in the generally available release.
 
 1. On both managed clusters, save the VGR resources from the application namespace and the `VolumeGroupReplicationContent` resources:
 

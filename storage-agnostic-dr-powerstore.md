@@ -128,7 +128,7 @@ Perform these steps in PowerStore Manager, or by using your PowerStore automatio
 3. Verify that both remote systems are reachable from both managed clusters and that the data connection state is healthy.
 4. Record the following values for each array:
    - **Name:** the remote-system name displayed in PowerStore Manager.
-   - **Global ID:** the PowerStore global ID configured in the CSI driver array secret.
+   - **Global ID:** the PowerStore global ID of the array. The global ID of the local array is configured in the CSI driver array secret.
 5. Select an asynchronous RPO. For a five-minute policy, use:
    - `schedulingInterval: 5m` in the OpenShift DR resources.
    - `replication.storage.dell.com/rpo: Five_Minutes` in the PowerStore replication class.
@@ -149,7 +149,7 @@ Install the Dell CSI Driver for PowerStore 1.19.0 or later on both managed clust
 
 > **Note**
 >
-> Configure the driver's array secret on each managed cluster to include **both** PowerStore arrays: the local array that serves the cluster's volumes, and the remote array that holds the replicated volume group. Volume group replication operations, including the cleanup that follows the removal of DR protection, require the driver on both managed clusters to reach both arrays.
+> Configure the driver's array secret on each managed cluster with the local PowerStore array only: the array that serves the cluster's volumes. Do not include the remote array in the driver configuration. In some environments, the remote array is not accessible from the local cluster, and including it in the configuration causes the driver to fail at startup.
 
 When you install or update the Dell `ContainerStorageModule` custom resource, explicitly disable legacy CSM-DR and enable CSI-Addons replication:
 
@@ -530,7 +530,7 @@ The `VolumeGroupReplicationClass` is cluster-scoped and must be installed on bot
 
 Set the `ramendr.openshift.io/resync-on-primary: "true"` label on every `VolumeGroupReplicationClass` used for PowerStore group replication. The label is required for OpenShift DR's resynchronize-on-primary behavior. Do not set the corresponding label on `DRPlacementControl`.
 
-Set the `ramendr.openshift.io/accessibleTopology` parameter on every `VolumeGroupReplicationClass` used for PowerStore group replication. The parameter is required for the recovery of the workload on the peer cluster, and its value must contain the topology keys of both PowerStore arrays; see [Restricting restored volumes to accessible nodes](#vgrc-restrict-volumes-to-accessible-nodes).
+Set the `ramendr.openshift.io/accessibleTopology` parameter on every `VolumeGroupReplicationClass` used for PowerStore group replication. The parameter is required for the recovery of the workload on the peer cluster, and its value must contain the topology keys of the PowerStore arrays attached to the nodes in the managed cluster; see [Restricting restored volumes to accessible nodes](#vgrc-restrict-volumes-to-accessible-nodes).
 
 ### Values used in the examples {#vgrc-example-values}
 
@@ -540,8 +540,7 @@ Set the `ramendr.openshift.io/accessibleTopology` parameter on every `VolumeGrou
 | Remote PowerStore global ID | `<powerstore-b-global-id>` | `<powerstore-a-global-id>` |
 | Remote system name | `<powerstore-b-name>` | `<powerstore-a-name>` |
 | Local storage ID label | `powerstore-a` | `powerstore-b` |
-| Topology key of PowerStore A | `csi-powerstore.dellemc.com/10.46.48.20-nvmetcp` | same |
-| Topology key of PowerStore B | `csi-powerstore.dellemc.com/10.46.48.35-nvmetcp` | same |
+| Accessible topology | `<powerstore-a-accessible-topology>` | `<powerstore-b-accessible-topology>` |
 
 Use a stable value for `ramendr.openshift.io/storageid` that identifies the local storage backend. The array global ID is a good choice. Use the same `groupreplicationid` value on both clusters so OpenShift DR can identify the peer relationship.
 
@@ -608,7 +607,7 @@ spec:
   provisioner: csi-powerstore.dellemc.com
   parameters:
     schedulingInterval: 5m
-    ramendr.openshift.io/accessibleTopology: '[{"csi-powerstore.dellemc.com/10.46.48.20-nvmetcp":"true"},{"csi-powerstore.dellemc.com/10.46.48.35-nvmetcp":"true"}]'
+    ramendr.openshift.io/accessibleTopology: <powerstore-a-accessible-topology>
     replication.storage.dell.com/sourceArray: <powerstore-a-global-id>
     replication.storage.dell.com/targetArray: <powerstore-b-global-id>
     replication.storage.dell.com/remoteSystem: <powerstore-b-name>
@@ -620,11 +619,12 @@ spec:
 On managed cluster B, create the same object with these changes:
 
 - `ramendr.openshift.io/storageid: powerstore-b`
+- `ramendr.openshift.io/accessibleTopology: <powerstore-b-accessible-topology>`
 - `replication.storage.dell.com/sourceArray: <powerstore-b-global-id>`
 - `replication.storage.dell.com/targetArray: <powerstore-a-global-id>`
 - `replication.storage.dell.com/remoteSystem: <powerstore-a-name>`
 
-Keep the class name, `groupreplicationid`, `resync-on-primary`, `schedulingInterval`, RPO, mode, and the `ramendr.openshift.io/accessibleTopology` parameter the same.
+Keep the class name, `groupreplicationid`, `resync-on-primary`, `schedulingInterval`, RPO, and mode the same.
 
 > **Note**
 >
@@ -640,7 +640,7 @@ Do not omit the parameter. If it is absent, its value is an empty array, or ever
 
 The value must be a JSON array of objects. Each key and value pair is a node label and a required value. Within one object, multiple pairs are combined with a logical `AND`; multiple objects are combined with a logical `OR`.
 
-Use the topology keys that the PowerStore CSI driver reports on the managed cluster. The driver labels each node with one key per array that the node can access, and lists those keys in the `topologyKeys` field of its entry in the `CSINode` resource of each node. Each key identifies an array and the connectivity protocol that the node uses to reach it, for example `csi-powerstore.dellemc.com/10.46.48.20-nvmetcp`, and the node label value is `true`. To list the keys that the PowerStore driver reports:
+Use the topology keys that the PowerStore CSI driver reports on the managed cluster to resolve the `<powerstore-a-accessible-topology>` and `<powerstore-b-accessible-topology>` placeholders. The driver labels each node with one key per array that the node can access, and lists those keys in the `topologyKeys` field of its entry in the `CSINode` resource of each node. Each key identifies an array and the connectivity protocol that the node uses to reach it, for example `csi-powerstore.dellemc.com/10.46.48.20-nvmetcp`, and the node label value is `true`. To list the keys that the PowerStore driver reports:
 
 ```shell
 oc --context <managed-cluster-a> get csinode \
@@ -654,7 +654,7 @@ worker-0.example.com   ["csi-powerstore.dellemc.com/10.46.48.20-nvmetcp","csi-po
 worker-1.example.com   ["csi-powerstore.dellemc.com/10.46.48.20-nvmetcp","csi-powerstore.dellemc.com/10.46.48.35-nvmetcp"]
 ```
 
-The value must contain the topology keys of **both** PowerStore arrays. The driver on each managed cluster is configured with both arrays, and the volume that a restored PV refers to can reside on either of them, so the restored PV must be allowed to attach to nodes that can access either array. For example, where the driver reports `csi-powerstore.dellemc.com/10.46.48.20-nvmetcp` and `csi-powerstore.dellemc.com/10.46.48.35-nvmetcp` as the keys of the two arrays:
+The value must contain the topology keys of the PowerStore arrays attached to the nodes in the managed cluster. For example, where the driver reports `csi-powerstore.dellemc.com/10.46.48.20-nvmetcp` and `csi-powerstore.dellemc.com/10.46.48.35-nvmetcp` as the keys of the arrays attached to the nodes:
 
 ```yaml
 apiVersion: replication.storage.openshift.io/v1alpha1
@@ -669,7 +669,7 @@ spec:
     # Other PowerStore parameters are omitted from this example.
 ```
 
-When the nodes of both managed clusters connect to both arrays over the same protocol, the value is the same on both clusters. If the nodes of a cluster report different topology keys, for example because they use a different connectivity protocol, set the value on that cluster from its own `CSINode` topology keys.
+Set the value on each managed cluster from that cluster's own `CSINode` resources. When the nodes of both clusters have the same arrays attached over the same connectivity protocol, the `<powerstore-a-accessible-topology>` and `<powerstore-b-accessible-topology>` values are identical.
 
 Verify the parameter on each cluster:
 
@@ -711,7 +711,7 @@ powerstore-async-vgrc   csi-powerstore.dellemc.com   2m
 | Parameter | Description |
 | --- | --- |
 | `schedulingInterval` | Must exactly match `DRPolicy.spec.schedulingInterval`. OpenShift DR uses this value to select a matching class. The examples use `5m`. |
-| `ramendr.openshift.io/accessibleTopology` | Required JSON array of node-label segments used during PV restore to set the restored PV's required node affinity. Segments are ORed; key-value pairs within a segment are ANDed. Must contain the topology keys of both PowerStore arrays, as reported by the PowerStore CSI driver in the `CSINode` resources of the managed clusters. |
+| `ramendr.openshift.io/accessibleTopology` | Required JSON array of node-label segments used during PV restore to set the restored PV's required node affinity. Segments are ORed; key-value pairs within a segment are ANDed. Must contain the topology keys of the PowerStore arrays attached to the nodes in the managed cluster, as reported by the PowerStore CSI driver in the `CSINode` resources. |
 | `replication.storage.dell.com/replicationMode` | Must be `ASYNC` in this Technology Preview. |
 | `replication.storage.dell.com/rpo` | PowerStore asynchronous RPO. For a five-minute schedule, use `Five_Minutes`. It must be non-zero for Async mode. |
 | `replication.storage.dell.com/remoteSystem` | Name of the remote PowerStore system as configured in PowerStore Manager. |
@@ -1236,7 +1236,7 @@ Deleting the DRPC removes the `VolumeReplicationGroup` (VRG) resources that the 
 
 > **Note**
 >
-> When DR protection is removed, the volume group is left on the secondary array, and this is where the cleanup must happen. On the cluster that is the replication secondary, PVs are left that are members of that volume group, and the reclaim policy of these PVs cannot take effect while the volume group exists on the secondary array. Delete the volume group manually on the secondary array; the reclaim policy then takes effect, for example, with a reclaim policy of `Delete`, the PVs and their volumes are deleted. This behavior is a known issue in this Technology Preview and is expected to be fixed in the generally available release. Volume group operations, including this cleanup, require the driver on both managed clusters to reach both arrays; see the Note in [Installing PowerStore CSI and enabling CSI-Addons replication](#installing-powerstore-csi-and-enabling-csi-addons-replication).
+> When DR protection is removed, the volume group is left on the secondary array, and this is where the cleanup must happen. On the cluster that is the replication secondary, PVs are left that are members of that volume group, and the reclaim policy of these PVs cannot take effect while the volume group exists on the secondary array. Delete the volume group manually on the secondary array; the reclaim policy then takes effect, for example, with a reclaim policy of `Delete`, the PVs and their volumes are deleted. This behavior is a known issue in this Technology Preview and is expected to be fixed in the generally available release.
 
 To remove DR protection and clean up the PowerStore resources:
 
