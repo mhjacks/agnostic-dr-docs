@@ -177,10 +177,10 @@ Install the Dell CSI Driver for PowerStore 1.19.0 or later on both managed clust
 
      ```shell
      oc -n openshift-storage get csv \
-       -o jsonpath='{range .items[?(@.metadata.name=="odf-csi-addons-operator.v4.22.*")]}{.spec.relatedImages[?(@.name=="odf-csi-addons-sidecar-rhel9")].image}{"\n"}{end}' | head -n 1
-     # or, if the CSV name is unknown:
-     oc -n openshift-storage get csv \
-       -o jsonpath='{range .items[*].spec.relatedImages[?(@.name=="odf-csi-addons-sidecar-rhel9")]}{.image}{"\n"}{end}'
+       -o jsonpath='{range .items[*].spec.relatedImages[?(@.name=="csi-addons-sidecar")].image}{"\n"}{end}' | head -n 1
+     # or, if the CSV name is known:
+     oc -n openshift-storage get csv odf-csi-addons-operator.v4.22.12-rhodf -n openshift-storage \
+       -o jsonpath='{.spec.relatedImages[?(@.name=="csi-addons-sidecar")].image}{"\n"}'
      ```
 
      Example value (replace the tag with the one from the CSV, for example `4.22-11` or the exact digest):
