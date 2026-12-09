@@ -108,7 +108,7 @@ For detailed procedures for protecting discovered applications and for granular 
 - You have installed the Recipe Operator and the OADP Operator on both managed clusters. See [Installing Recipe for Kubernetes object protection](#installing-recipe-for-k8s-object-protection) and [Installing OADP for application backup and restore](#installing-oadp-for-app-backup-restore) for instructions.
 - You have installed the OpenShift Virtualization Operator on both managed clusters, and on the hub cluster if you use the **Fleet Virtualization** console to manage DR for virtual machines. The protected workloads are virtual machines whose disk PVCs are replicated between the PowerStore arrays.
 - You have **not** installed OpenShift Data Foundation (ODF), a `StorageCluster`, or Ceph on the hub or the managed clusters.
-- You have installed the Dell CSI Driver for PowerStore version 1.19.0 or later on both managed clusters.
+- You have installed the Dell CSI Driver for PowerStore version 1.19.0 (chart `csi-powerstore` 2.19.0) or later on both managed clusters by using Helm. Do not use the Dell CSM Operator for this Technology Preview; it cannot override the `csi-addons` sidecar image to the required Red Hat image. See [Installing PowerStore CSI and enabling CSI-Addons replication](#installing-powerstore-csi-and-enabling-csi-addons-replication).
 - Both PowerStore arrays are configured as remote systems of each other.
 - PowerStore management and replication networks are healthy and the remote-system data connection state is `Complete`.
 - All worker nodes that run protected workloads have the required PowerStore FC, iSCSI, or NVMe/TCP connectivity.
@@ -145,33 +145,76 @@ Supported PowerStore asynchronous RPO values include `Five_Minutes`, `Fifteen_Mi
 
 ## Installing PowerStore CSI and enabling CSI-Addons replication {#installing-powerstore-csi-and-enabling-csi-addons-replication}
 
-Install the Dell CSI Driver for PowerStore 1.19.0 or later on both managed clusters by following [Dell's OpenShift PowerStore CSI Operator installation guide](https://dell.github.io/csm-docs/docs/getting-started/installation/openshift/powerstore/csmoperator/).
+Install the Dell CSI Driver for PowerStore 1.19.0 or later on both managed clusters by using Helm. Follow [Dell's PowerStore CSI Helm installation guide](https://dell.github.io/csm-docs/docs/getting-started/installation/kubernetes/powerstore/helm/) with the changes in this section. The Helm chart is `csi-powerstore` version 2.19.0 (`appVersion` 2.19.0) from `https://dell.github.io/helm-charts` and includes OpenShift SCC handling, so the same chart works on OpenShift. Do not use the OpenShift Operator path for this Technology Preview; the Dell CSM Operator cannot override the `csi-addons` sidecar image to the required Red Hat image.
+
+> **Note**
+>
+> The Dell CSM Operator path is not supported for this Technology Preview. Its `ContainerStorageModule` CRD forbids overriding `spec.driver.sideCars[].image` when `spec.version` is set (CEL validation), and its bundled `csi-addons-replication` module hardcodes the image to `quay.io/csiaddons/k8s-sidecar:v0.15.1` in `operatorconfig/moduleconfig/csi-addons-replication/v1.0.0/container.yaml`. Only a `customRegistry` mirror rewrite could change it. The Helm chart supports `images.csiAddons.image` directly, so this guide requires Helm.
 
 > **Note**
 >
 > Configure the driver's array secret on each managed cluster with the local PowerStore array only: the array that serves the cluster's volumes. Do not include the remote array in the driver configuration. In some environments, the remote array is not accessible from the local cluster, and including it in the configuration causes the driver to fail at startup.
 
-When you install or update the Dell `ContainerStorageModule` custom resource, explicitly disable legacy CSM-DR and enable CSI-Addons replication:
+1. On each managed cluster, create the array secret `powerstore-config` in the target namespace (this guide uses `powerstore`). The secret must contain the local PowerStore array only. See Dell's Helm guide for the secret format.
 
-```yaml
-apiVersion: storage.dell.com/v1
-kind: ContainerStorageModule
-metadata:
-  name: powerstore
-  namespace: powerstore
-spec:
-  version: v1.19.0
-  driver:
-    csiDriverType: powerstore
-    controller:
-      envs:
-        - name: X_CSM_DR_ENABLED
-          value: "false"
-        - name: X_CSI_CSIADDONS_REPLICATION_ENABLED
-          value: "true"
-```
+2. Add the Dell Helm repository:
 
-Apply the same configuration on both managed clusters. If you install with Helm instead of the Dell CSM Operator, set the equivalent environment variables in the driver controller deployment.
+   ```shell
+   helm repo add dell https://dell.github.io/helm-charts
+   helm repo update
+   ```
+
+3. Fetch the default values for the PowerStore chart so you can edit them:
+
+   ```shell
+   wget https://github.com/dell/helm-charts/raw/csi-powerstore-2.19.0/charts/csi-powerstore/values.yaml \
+     -O my-powerstore-settings.yaml
+   ```
+
+4. Edit `my-powerstore-settings.yaml`:
+
+   - Set `images.csiAddons.image` to the Red Hat CSI-Addons sidecar image that matches your installed CSI-Addons Operator (4.22). Use the image shipped with that Operator — obtain the exact tag or digest from its CSV `relatedImages`:
+
+     ```shell
+     oc -n openshift-storage get csv \
+       -o jsonpath='{range .items[?(@.metadata.name=="odf-csi-addons-operator.v4.22.*")]}{.spec.relatedImages[?(@.name=="odf-csi-addons-sidecar-rhel9")].image}{"\n"}{end}' | head -n 1
+     # or, if the CSV name is unknown:
+     oc -n openshift-storage get csv \
+       -o jsonpath='{range .items[*].spec.relatedImages[?(@.name=="odf-csi-addons-sidecar-rhel9")]}{.image}{"\n"}{end}'
+     ```
+
+     Example value (replace the tag with the one from the CSV, for example `4.22-11` or the exact digest):
+
+     ```yaml
+     images:
+       csiAddons:
+         image: registry.redhat.io/odf4/odf-csi-addons-sidecar-rhel9:4.22
+     ```
+
+     The image is `registry.redhat.io/odf4/odf-csi-addons-sidecar-rhel9` (errata RHBA-2024:4217). You must be logged in to `registry.redhat.io` or have the image mirrored. If you use a digest, use the full `image@sha256:...` form from `relatedImages`.
+
+   - Enable CSI-Addons replication and disable legacy CSM-DR:
+
+     ```yaml
+     controller:
+       csiAddonsReplication:
+         enabled: true
+     disasterRecovery:
+       enabled: false
+     ```
+
+     `controller.csiAddonsReplication.enabled` renders the driver env `X_CSI_CSIADDONS_REPLICATION_ENABLED=true`. `disasterRecovery.enabled` renders `X_CSM_DR_ENABLED`; it defaults to `true` in the chart, so you must explicitly set it to `false` for this workflow.
+
+5. Install or upgrade the driver on each managed cluster. Repeat in every managed cluster with that cluster's `my-powerstore-settings.yaml` (local array secret and topology values differ):
+
+   ```shell
+   helm upgrade --install powerstore dell/csi-powerstore \
+     -n powerstore --version 2.19.0 \
+     -f my-powerstore-settings.yaml \
+     --create-namespace
+   ```
+
+   The release name `powerstore` creates a controller deployment named `powerstore-controller` (`{{ .Release.Name }}-controller`).
 
 Verify that the driver and injected `csi-addons` sidecar are running:
 
@@ -180,11 +223,11 @@ oc --context <managed-cluster-a> -n powerstore get pods
 oc --context <managed-cluster-b> -n powerstore get pods
 ```
 
-Each controller pod must include a ready `csi-addons` container.
+Each `powerstore-controller` pod must include a ready `csi-addons` container.
 
 > **Note**
 >
-> The `csi-addons` container in the driver pods is a sidecar that the Dell driver deployment includes when CSI-Addons replication is enabled. It is installed with the Dell CSI Driver, not by the CSI-Addons Operator. The CSI-Addons Operator, which is installed later in this guide, runs the cluster-side controller that watches the `VolumeGroupReplication` resources and calls this sidecar. See [Installing the CSI-Addons Operator](#installing-the-csi-addons-operator).
+> The `csi-addons` container in the driver pods is a sidecar that the Dell Helm chart injects when `controller.csiAddonsReplication.enabled` is `true`, using the Red Hat image from `images.csiAddons.image` (rendered in `templates/controller.yaml`). It is installed with the Dell CSI Driver, not by the CSI-Addons Operator. The CSI-Addons Operator, which is installed later in this guide, runs the cluster-side controller that watches the `VolumeGroupReplication` resources and calls this sidecar. See [Installing the CSI-Addons Operator](#installing-the-csi-addons-operator).
 
 ## Installing the CSI-Addons Operator {#installing-the-csi-addons-operator}
 
@@ -1397,16 +1440,25 @@ Because `VolumeGroupReplicationClass.spec.parameters` are immutable, correct a r
 
 ### Both CSM-DR and CSI-Addons replication are enabled {#troubleshoot-both-replication-types-enabled}
 
-Set the driver controller environment variables to:
+The Helm chart must have CSM-DR disabled and CSI-Addons replication enabled. In `my-powerstore-settings.yaml` set:
 
 ```yaml
-- name: X_CSM_DR_ENABLED
-  value: "false"
-- name: X_CSI_CSIADDONS_REPLICATION_ENABLED
-  value: "true"
+controller:
+  csiAddonsReplication:
+    enabled: true
+disasterRecovery:
+  enabled: false
 ```
 
-Then restart or reconcile the driver deployment. Do not install the Dell CSM replication controller or use `repctl` for this workflow.
+Then upgrade the release:
+
+```shell
+helm upgrade --install powerstore dell/csi-powerstore \
+  -n powerstore --version 2.19.0 \
+  -f my-powerstore-settings.yaml
+```
+
+These values render the driver env vars `X_CSM_DR_ENABLED=false` and `X_CSI_CSIADDONS_REPLICATION_ENABLED=true` in the controller deployment. Do not install the Dell CSM replication controller or use `repctl` for this workflow. The `ContainerStorageModule` `controller.envs` path is not used with Helm and was previously incorrect in this guide (it used `spec.driver.controller.envs` instead of `spec.driver.common.envs`, which the operator's `IsCSIAddonsReplicationEnabledViaEnv` check requires).
 
 ### Old-site PVs are stuck deleting after failover {#troubleshoot-pv-stuck-deleting}
 
@@ -1469,7 +1521,7 @@ To validate the storage topology and the replication state, use:
 - [Red Hat OpenShift Data Foundation 4.22 disaster recovery guide](https://docs.redhat.com/en/documentation/red_hat_openshift_data_foundation/4.22/html/configuring_openshift_data_foundation_disaster_recovery_for_openshift_workloads/index/)
 - [Installing Red Hat OpenShift GitOps](https://docs.redhat.com/en/documentation/red_hat_openshift_gitops/1.22/html/installing_gitops/installing-openshift-gitops)
 - [OpenShift API for Data Protection application backup and restore](https://docs.redhat.com/en/documentation/openshift_container_platform/4.22/html/backup_and_restore/oadp-application-backup-and-restore/)
-- [Dell PowerStore CSI Operator installation on OpenShift](https://dell.github.io/csm-docs/docs/getting-started/installation/openshift/powerstore/csmoperator/)
+- [Dell PowerStore CSI Helm installation (Kubernetes guide, applies to OpenShift)](https://dell.github.io/csm-docs/docs/getting-started/installation/kubernetes/powerstore/helm/)
 - [Dell CSM replication concepts](https://dell.github.io/csm-docs/docs/concepts/replication/)
 - [CSI-Addons VolumeGroupReplicationClass](https://github.com/csi-addons/kubernetes-csi-addons/blob/main/docs/volumegroupreplicationclass.md)
 - [Ramen usage and DR operations](https://github.com/ramendr/ramen/blob/main/docs/usage.md)
