@@ -1275,48 +1275,48 @@ Deleting the DRPC removes the `VolumeReplicationGroup` (VRG) resources that the 
 
 > **Important**
 >
-> In this Technology Preview, the PowerStore resources of the workload are not cleaned up when DR protection is removed: the volume groups on both arrays, their protection policies, and the replication sessions can remain in place and continue to consume array resources. You must remove them manually in PowerStore Manager. To identify the volume groups, you need the PowerStore volume group IDs, which are recorded in the `VolumeGroupReplication` and `VolumeGroupReplicationContent` resources. These Kubernetes resources are deleted when DR protection is removed, so save copies of them before you delete the DRPC.
+> In this Technology Preview, when DR protection is removed from a workload, volume groups are leftover on the secondary array, one for each namespace in the workload containing DR protected PVCs. These volume groups will continue to consume array resources and will prevent the deletion of PVs which are a member of any of the groups. You must manually remove these volume group in PowerStore Manager. The PowerStore volume group ID for each of these groups is obtained from the workload's `VolumeGroupReplicationContent` resource for each namespace. These Kubernetes resources are deleted when DR protection is removed, so save copies of them before you delete the DRPC.
 
 > **Note**
 >
-> When DR protection is removed, the volume group is left on the secondary array, and this is where the cleanup must happen. On the cluster that is the replication secondary, PVs are left that are members of that volume group, and the reclaim policy of these PVs cannot take effect while the volume group exists on the secondary array. Delete the volume group manually on the secondary array; the reclaim policy then takes effect, for example, with a reclaim policy of `Delete`, the PVs and their volumes are deleted. This behavior is a known issue in this Technology Preview and is expected to be fixed in the generally available release.
+> When DR protection is removed, the volume group is left on the secondary array, and this is where the cleanup must happen. On the cluster that is the replication secondary, PVs are left that are members of that volume group, and the reclaim policy of these PVs cannot take effect while the volume group exists on the secondary array. Once the volume group is manually deleted on the secondary array; the reclaim policy then takes effect, for example, with a reclaim policy of `Delete`, the PVs and their volumes are deleted. This behavior is a known issue in this Technology Preview and is expected to be fixed in the generally available release.
 
 To remove DR protection and clean up the PowerStore resources:
 
-1. On the managed cluster that currently hosts the workload, and on the peer cluster, save the `VolumeGroupReplication` and `VolumeGroupReplicationContent` resources of the workload:
+1. On the managed cluster that currently hosts the workload (assumed to be managed cluster B, in the examples below), save the `VolumeGroupReplication` resource from each namespace in the workload:
 
    ```shell
-   oc --context <managed-cluster-a> -n <application-namespace> get volumegroupreplication -o yaml > vgr-managed-cluster-a.yaml
-   oc --context <managed-cluster-a> get volumegroupreplicationcontents -o yaml > vgrcontent-managed-cluster-a.yaml
-   oc --context <managed-cluster-b> -n <application-namespace> get volumegroupreplication -o yaml > vgr-managed-cluster-b.yaml
-   oc --context <managed-cluster-b> get volumegroupreplicationcontents -o yaml > vgrcontent-managed-cluster-b.yaml
+   oc --context <managed-cluster-b> -n <namespace> get volumegroupreplication -o yaml > vgr-<managed-cluster-b>-<namespace>.yaml
    ```
 
-   If multiple protected workloads exist, the `VolumeGroupReplicationContent` resources of this workload are the ones that the saved `VolumeGroupReplication` resources reference in `spec.volumeGroupReplicationContentName`.
+2. On the managed cluster that currently hosts the workload, save all the `VolumeGroupReplicationContent` resources:
 
-2. Record the PowerStore volume group IDs from the saved resources:
+   ```shell
+   oc --context <managed-cluster-b> get volumegroupreplicationcontents -o yaml > vgrcontent-<managed-cluster-b>.yaml
+   ```
 
-   - The `spec.volumeGroupReplicationHandle` field of each `VolumeGroupReplicationContent` is the volume group ID on the array that serves the cluster where the resource was saved.
-   - The `status.destinationVolumeGroupID` field of the primary-side `VolumeGroupReplicationContent` is the volume group ID on the peer array.
+   The `VolumeGroupReplicationContent` resources of the workload are the ones that the `VolumeGroupReplication` resources saved in the previous step reference in `spec.volumeGroupReplicationContentName`.
+
+3. Record the PowerStore volume group IDs from the saved `VolumeGroupReplicationContent` resources:
+
+   - The `status.destinationVolumeGroupID` field of each `VolumeGroupReplicationContent` is the volume group ID for the leftover volume group on the peer array.
    - The `spec.volumeGroupAttributes` field records the driver-reported volume group name and the source and target arrays.
 
    To print the group IDs of all volume group replication contents on a cluster:
 
    ```shell
-   oc --context <managed-cluster-a> get volumegroupreplicationcontents \
+   oc --context <managed-cluster-b> get volumegroupreplicationcontents \
      -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.volumeGroupReplicationHandle}{"\t"}{.status.destinationVolumeGroupID}{"\n"}{end}'
    ```
 
-3. Remove DR protection by deleting the DRPC, as shown earlier in this section, and wait until the VRG, VGR, and `VolumeGroupReplicationContent` resources are gone on both managed clusters.
+4. Remove DR protection by deleting the DRPC, as shown earlier in this section, and wait until the VRG, VGR, and `VolumeGroupReplicationContent` resources are gone on both managed clusters.
 
-4. In PowerStore Manager, on each array, remove the volume groups of the workload:
+5. In PowerStore Manager, on the secondary array, remove the volume groups of the workload:
 
    1. Under **Storage > Volume Groups**, locate the volume group by its recorded ID or name, and confirm that it belongs to the workload before you continue.
    2. Remove the protection policy from the volume group. This removes the replication rule and ends the replication session between the two volume groups.
-   3. Delete the volume group, and delete its member volumes if they are no longer needed.
+   3. Delete the volume group, and delete its member volumes if they are no longer needed and there is no PV which references them.
    4. Delete the protection policy itself if no other workload uses it.
-
-   Remove the volume group on the array that is the replication source first. A destination volume group cannot be deleted while its replication session is still live, so the source-side group must be removed first. Deleting the destination volume group on the secondary array also allows the reclaim policy of the PVs that remain on the secondary cluster to take effect, as described in the Note above.
 
 > **Note**
 >
