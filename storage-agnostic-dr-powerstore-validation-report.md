@@ -238,7 +238,7 @@ The tricluster was rebuilt from scratch on the same day (3 × OCP 4.22.2, same n
 - After the misroute-and-recover cycle, the secondary's leftover `ReplicationGroupDestination` (`busybox-dr-powerstore-b`) was not cleaned up automatically and keeps erroring on the missing `VolumeSnapshotClass`. Delete it manually if a misroute window occurred.
 - The `vramen-s3-secret-*` policies are `Compliant` on both clusters in this run (OADP is installed), matching the guide's conditional wording; the `ramen-s3-secret-*` policies are `Compliant` as required.
 
-**Left in place for the next round:** all operator installations, the versitygw S3 store and profiles, the DR configuration (DRClusters, DRPolicy, replication classes with the `replicationid` SC label, KlusterletAddonConfigs), and the protected sample application (busybox, statically bound PV).
+**Post-run cleanup (same day):** after the run, the two versitygw S3 buckets and their contents were deleted, and the tricluster was destroyed with `destroy_tricluster_parallel.yml` (parallel `openshift-install-4.22` destroy from `clusters/tricluster/`). Verified gone: all three API endpoints (DNS no longer resolves), all 18 instances (`terminated`), all VPCs, EBS volumes, load balancers, and the three cluster-tagged image-registry S3 buckets.
 
 **Still not validatable here:** the driver install and sidecar verification, VGR reaching `primary` and the PowerStore session checks, failover/relocate and failback, the old-site PV issue, and the console flows (no arrays; UI not exercised).
 
