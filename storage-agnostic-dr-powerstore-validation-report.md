@@ -190,6 +190,27 @@ The current draft (commit `3822e3e`, "Update with instructions on how to install
 
 **Hub caveat for this run:** the hub has no RHACM (documented prerequisite) and no S3 store, so `ramen-hub-operator` crash-loops on missing `*.open-cluster-management.io` CRDs — expected per prerequisites — while `odfmo-controller-manager` stays healthy when GitOps is present (TP-only requirement satisfied). The fresh hub's DF-MCO "wait for status Succeeded" verification now passes only for the odfmo/odr-hub CSVs; the ramen-hub CSV's readiness still requires the RHACM prerequisite.
 
+### 2026-12-16: finding 1.2 resolved in the guide — VolumeReplicationClass required for peer pairing, VolumeGroupReplicationClass used exclusively
+
+Per the engineering decision on finding 1.2, the guide now instructs creating a `VolumeReplicationClass` alongside the `VolumeGroupReplicationClass` on both managed clusters, and states that group replication through the `VolumeGroupReplicationClass` remains the only supported replication path. The two classes have distinct roles:
+
+- **The `VolumeReplicationClass` is required only for the legacy peer-matching mechanism.** The DRPolicy controller's async peering (`getAsyncPeers()` → `getAsyncVRClassPeer()`/`getVRID()` in ramen main `internal/controller/drpolicy_peerclass.go`) pairs the two managed clusters only from a common `ramendr.openshift.io/replicationid` label on a VolumeReplicationClass pair that matches the storage class (`storageid` label, `schedulingInterval` parameter, provisioner); a VGRC's `groupreplicationid` alone is still explicitly discarded (`if rID == "" { grID = "" … continue }`), and `grouping = rID != "" && grID != ""`. Without the VRC, `DRPolicy.status.async.peerClasses` stays empty and the app PVCs fall to VolSync — the original 1.2 symptom. The DR cluster operator claims the class only when the `replicationid` label is present (`listDRSupportedVRCs()` in `drclusterconfig_controller.go`).
+- **The `VolumeReplicationClass` is never used to replicate data.** With `grouping: true`, the VRG searches only VolumeGroupReplicationClasses (`findReplicationClassUsingPeerClass()`), creates a `VolumeGroupReplication`, and creates no per-volume `VolumeReplication` resources, so the unsupported Dell per-volume path is not exercised. All PowerStore parameters (arrays, remoteSystem, RPO, `accessibleTopology`) stay on the VGRC; the VRC carries only `schedulingInterval`.
+
+**Guide changes (no new validation run; no arrays):**
+
+- Technology Preview summary bullet rewritten: group replication through the VGRC is exclusive and per-volume `VolumeReplication` has a known issue, but a VRC must be created on both clusters for pairing only.
+- "What OpenShift DR creates" now documents the DRPolicy peer-class step (`status.async.peerClasses`, `grouping: true`) in addition to the DRPC-driven VGR creation.
+- The chapter previously titled "Creating and installing the VolumeGroupReplicationClass" (anchor `#vgrc`, unchanged) is retitled "Creating and installing the replication classes" and its intro explains the legacy pairing requirement and the exclusive role of the VGRC.
+- The old "Do not use `VolumeReplicationClass` with Dell PowerStore…" Important box in the storage-class section is rewritten: per-volume `VolumeReplication` remains unsupported (known issue), but the required VRC must never be used to replicate data.
+- New "Creating the VolumeReplicationClass" subsection (`#vrc-create`): both-cluster examples (`powerstore-async-vrc`, labels `replication-class`/`storageid`/`replicationid`, `schedulingInterval: 5m` parameter, provisioner `csi-powerstore.dellemc.com`, no Dell parameters), the matching requirements with their reasons, the empty-peerClasses/VolSync misroute symptom, and the immutability/labels-can-change notes.
+- "Applying the class" retitled "Applying the classes" (anchor `#vgrc-apply-class`, unchanged); example filenames changed to `cluster-a-replication-classes.yaml`/`cluster-b-replication-classes.yaml`; verification extended to `oc get volumereplicationclasses` on both clusters.
+- The CSI-Addons Operator verification now also checks the `volumereplicationclasses.replication.storage.openshift.io` CRD (installed by the same Operator).
+- The DRPolicy section now verifies `status.async.peerClasses` after `Validated=True` (jsonpath command plus expected entry with `grouping:true`, both IDs, both storage IDs) and states that the peer classes must exist before an application is protected, because the DRPC copies them into the VRG spec (`newVRGSpecAsync()`).
+- The "No matching replication class" troubleshooting section gained checks 6-7 (VRC existence, common `replicationid`, storageid/schedulingInterval/provisioner match against the storage class) and the empty-peerClasses → VolSync misroute symptom (`PROGRESSION=SettingUpVolSyncDest`).
+
+**Not revalidated here:** the full flow (peer class formation with `grouping: true`, VGR reaching `primary`, PowerStore session creation) still needs the 4.22.14 GA build with real arrays. The `updatePeerClass()` grouping-propagation concern (the 1.2 secondary issue) only affects VRGs that existed before grouping was enabled; fresh deployments receive the policy peer classes at VRG creation.
+
 ---
 
 ## 1. Critical findings (flow stops here)

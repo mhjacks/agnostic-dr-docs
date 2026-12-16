@@ -9,7 +9,7 @@ This guide describes how to configure storage-agnostic disaster recovery (DR) fo
 > * Dell PowerStore block volumes.
 > * Asynchronous replication with a non-zero recovery point objective (RPO).
 > * Two managed OpenShift clusters and one Red Hat Advanced Cluster Management (RHACM) hub cluster.
-> * Only `VolumeGroupReplicationClass` is supported for Dell PowerStore; `VolumeReplicationClass` has a known issue.
+> * Dell PowerStore volumes are replicated as a volume group, configured and performed exclusively through `VolumeGroupReplicationClass`. For legacy reasons, you must also create a `VolumeReplicationClass` on both managed clusters so that OpenShift DR can pair the clusters, but it is never used to replicate data. Per-volume replication through `VolumeReplication` has a known issue. See [Creating the VolumeReplicationClass](#vrc-create).
 > * Disaster recovery for OpenShift Virtualization virtual machines. Both managed applications, which are deployed through an RHACM Subscription and Placement or a GitOps ApplicationSet, and discovered applications, which are deployed directly on a managed cluster, are supported. See [Managed and discovered applications](#managed-discovered-apps).
 > * Removing DR protection does not clean up the PowerStore volume groups, protection policies, and replication sessions of the protected workload, and PVs that remain on the secondary cluster cannot be reclaimed until their volume group is deleted manually on the secondary array; the leftover-PV behavior is expected to be fixed in the generally available release. See [Removing DR protection from an application](#removing-dr-protection).
 > * After a failover, deleting workload PVCs on the cluster that previously hosted the application can leave its PVs stuck in a delete retry loop while the volumes are still the replication destination. See [Old-site PVs are stuck deleting after failover](#troubleshoot-pv-stuck-deleting).
@@ -28,7 +28,7 @@ Storage-agnostic DR on Dell PowerStore uses the following components:
 
 - **Red Hat Advanced Cluster Management (RHACM):** manages the hub and the two managed OpenShift clusters.
 - **OpenShift DR:** creates and manages `DRPolicy`, `DRPlacementControl`, and `VolumeReplicationGroup` resources. There is a hub DR operator and each managed cluster also runs a cluster DR operator.
-- **CSI-Addons controller:** provides the cluster-side `VolumeGroupReplicationClass`, `VolumeGroupReplication`, and `VolumeGroupReplicationContent` APIs.
+- **CSI-Addons controller:** provides the cluster-side `VolumeReplicationClass`, `VolumeGroupReplicationClass`, `VolumeGroupReplication`, and `VolumeGroupReplicationContent` APIs.
 - **Recipe:** provides the `Recipe` custom resource, which defines the Kubernetes objects that are captured and recovered for a protected workload, such as the VM, VMI, and related resources of a virtual machine. The Recipe custom resource definition (CRD) is required for the DR cluster Operator to run. See [Installing Recipe for Kubernetes object protection](#installing-recipe-for-k8s-object-protection).
 - **OpenShift API for Data Protection / OADP:** deploys Velero, which backs up and restores the Kubernetes objects of the protected workload. OADP is required for Kubernetes object protection. See [Installing OADP for application backup and restore](#installing-oadp-for-app-backup-restore).
 - **Dell CSI Driver for PowerStore 1.19.0 or later:** exposes PowerStore volume and volume-group replication operations through CSI-Addons.
@@ -72,11 +72,13 @@ Replication flows in one direction at a time. When you fail over or relocate the
 >
 > Do not create `VolumeGroupReplication` or `VolumeGroupReplicationContent` resources manually. OpenShift DR identifies the resources that it manages by the ownership labels and annotations that it sets when it creates them. Manually created resources do not include these markings, which prevents OpenShift DR from managing them correctly; for example, their replication state is not updated during failover and relocation. Manually created group resources are untested and unsupported in this Technology Preview.
 
+When you create a `DRPolicy`, OpenShift DR reads the storage classes and replication classes of the managed clusters that the policy includes and records each matching class pair as a peer class in `DRPolicy.status.async.peerClasses`. For PowerStore group replication, the peer class must report `grouping: true`, which requires both the `VolumeReplicationClass` and the `VolumeGroupReplicationClass` described in [Creating and installing the replication classes](#vgrc). See [Creating a DR policy](#dr-policy) for the verification steps.
+
 After you create a `DRPlacementControl` (DRPC), OpenShift DR selects the PVCs by using the DRPC `pvcSelector`, selects the matching `VolumeGroupReplicationClass` by using the storage class provisioner, labels, and `schedulingInterval`, labels the PVCs with `ramendr.openshift.io/consistency-group`, and creates a `VolumeGroupReplication` resource in the application namespace.
 
 > **Important**
 >
-> You are responsible for creating and labeling the storage class and the replication class. OpenShift DR manages the resulting group resources.
+> You are responsible for creating and labeling the storage class and the replication classes. OpenShift DR manages the resulting group resources.
 
 ### Managed and discovered applications {#managed-discovered-apps}
 
@@ -300,6 +302,11 @@ oc --context <managed-cluster-a> get crd \
   volumegroupreplicationclasses.replication.storage.openshift.io
 oc --context <managed-cluster-b> get crd \
   volumegroupreplicationclasses.replication.storage.openshift.io
+
+oc --context <managed-cluster-a> get crd \
+  volumereplicationclasses.replication.storage.openshift.io
+oc --context <managed-cluster-b> get crd \
+  volumereplicationclasses.replication.storage.openshift.io
 ```
 
 > **Important**
@@ -567,9 +574,11 @@ oc --context <hub-cluster> get crds \
 >
 > Do not modify the `drClusterOperator` section of the `ramen-hub-operator-config` ConfigMap. The DR hub Operator uses this configuration to deploy the DR cluster Operator to the managed clusters automatically when you create the `DRCluster` resources.
 
-## Creating and installing the VolumeGroupReplicationClass {#vgrc}
+## Creating and installing the replication classes {#vgrc}
 
 The `VolumeGroupReplicationClass` is cluster-scoped and must be installed on both managed clusters. Use the same class name and group replication ID on both clusters, but reverse the local and remote PowerStore values.
+
+In addition to the `VolumeGroupReplicationClass`, you must create a `VolumeReplicationClass` on both managed clusters. For legacy reasons, OpenShift DR pairs the managed clusters of a DR policy for asynchronous DR from the `ramendr.openshift.io/replicationid` label of a `VolumeReplicationClass`: a peer class forms only when both clusters report a `VolumeReplicationClass` with a common replication ID, and the group replication ID of the `VolumeGroupReplicationClass` is not considered without such a pair. The `VolumeReplicationClass` is not used to replicate data. PowerStore replication is configured and performed exclusively through the `VolumeGroupReplicationClass`. See [Creating the VolumeReplicationClass](#vrc-create).
 
 Set the `ramendr.openshift.io/resync-on-primary: "true"` label on every `VolumeGroupReplicationClass` used for PowerStore group replication. The label is required for OpenShift DR's resynchronize-on-primary behavior. Do not set the corresponding label on `DRPlacementControl`.
 
@@ -585,11 +594,11 @@ Set the `ramendr.openshift.io/accessibleTopology` parameter on every `VolumeGrou
 | Local storage ID label | `powerstore-a` | `powerstore-b` |
 | Accessible topology | `<powerstore-a-accessible-topology>` | `<powerstore-b-accessible-topology>` |
 
-Use a stable value for `ramendr.openshift.io/storageid` that identifies the local storage backend. The array global ID is a good choice. Use the same `groupreplicationid` value on both clusters so OpenShift DR can identify the peer relationship.
+Use a stable value for `ramendr.openshift.io/storageid` that identifies the local storage backend. The array global ID is a good choice. Use the same `groupreplicationid` value on both clusters so OpenShift DR can identify the peer relationship. Use the same `replicationid` value on both clusters for the same reason; see [Creating the VolumeReplicationClass](#vrc-create).
 
 > **Note**
 >
-> The `ramendr.openshift.io/replication-class` label is not interpreted by the PowerStore CSI driver. OpenShift DR uses it as the user-defined selector from `DRPolicy.spec.replicationClassSelector` to list candidate `VolumeGroupReplicationClass` resources. The label key and value are arbitrary, but `ramendr.openshift.io/replication-class` is the convention used in OpenShift DR documentation. Keep the label value identical to the value in the DR policy.
+> The `ramendr.openshift.io/replication-class` label is not interpreted by the PowerStore CSI driver. OpenShift DR uses it as the user-defined selector from `DRPolicy.spec.replicationClassSelector` to list candidate `VolumeReplicationClass` and `VolumeGroupReplicationClass` resources. The label key and value are arbitrary, but `ramendr.openshift.io/replication-class` is the convention used in OpenShift DR documentation. Keep the label value identical to the value in the DR policy.
 
 ### Labeling the PowerStore storage class {#vgrc-label-powerstore-storage-class}
 
@@ -628,7 +637,7 @@ On managed cluster B, create the same storage-class name and parameters, but use
 
 > **Important**
 >
-> Do not use `VolumeReplicationClass` with Dell PowerStore in this Technology Preview. There is a known issue with the Dell per-volume replication path. Use `VolumeGroupReplicationClass` instead.
+> Configure PowerStore replication exclusively through the `VolumeGroupReplicationClass`. Per-volume replication through `VolumeReplication` is unsupported in this Technology Preview because of a known issue in the Dell per-volume replication path. The `VolumeReplicationClass` that this workflow requires for cluster pairing must never be used to replicate data; see [Creating the VolumeReplicationClass](#vrc-create).
 
 ### Creating the VolumeGroupReplicationClass {#vgrc-create}
 
@@ -673,11 +682,49 @@ Keep the class name, `groupreplicationid`, `resync-on-primary`, `schedulingInter
 >
 > `VolumeGroupReplicationClass.spec.provisioner` and `.spec.parameters` are immutable. To change the RPO, remote system, or scheduling interval, create a new class and update the storage-class labels and DR policy as needed.
 
+### Creating the VolumeReplicationClass {#vrc-create}
+
+For legacy reasons, a `VolumeReplicationClass` must be created on both managed clusters in addition to the `VolumeGroupReplicationClass`. OpenShift DR pairs the two clusters of a DR policy for asynchronous DR from the `ramendr.openshift.io/replicationid` label of a `VolumeReplicationClass`: the DR policy reports a peer class for the storage class only when both managed clusters have a `VolumeReplicationClass` that matches the storage class and carries a common replication ID. A `VolumeGroupReplicationClass` alone is never sufficient for this pairing; its `ramendr.openshift.io/groupreplicationid` label is evaluated only for a class pair that already has a common replication ID. When both IDs match, the peer class is marked as grouped (`grouping: true`), and OpenShift DR protects the PVCs as a volume group.
+
+If the `VolumeReplicationClass` is missing, or if its replication ID differs between the clusters, `DRPolicy.status.async.peerClasses` remains empty even when the `VolumeGroupReplicationClass` is configured correctly. The `VolumeReplicationGroup` then misclassifies the application PVCs as VolSync volumes: the DRPC stalls at `PROGRESSION=SettingUpVolSyncDest` with VolSync conditions, and no PowerStore volume group or replication session is created.
+
+> **Important**
+>
+> The `VolumeReplicationClass` is required only for the cluster pairing. Do not use it to replicate data, and do not add PowerStore parameters to it. When the peer class reports `grouping: true`, OpenShift DR protects the PVCs as a group: the `VolumeReplicationGroup` creates a `VolumeGroupReplication` that references the `VolumeGroupReplicationClass`, and no per-volume `VolumeReplication` resources are created. Per-volume replication with Dell PowerStore is unsupported in this Technology Preview because of a known issue in the Dell per-volume replication path.
+
+The `VolumeReplicationClass` is cluster-scoped. Create the following object on managed cluster A:
+
+```yaml
+apiVersion: replication.storage.openshift.io/v1alpha1
+kind: VolumeReplicationClass
+metadata:
+  name: powerstore-async-vrc
+  labels:
+    ramendr.openshift.io/replication-class: powerstore-async
+    ramendr.openshift.io/storageid: powerstore-a
+    ramendr.openshift.io/replicationid: powerstore-async
+spec:
+  provisioner: csi-powerstore.dellemc.com
+  parameters:
+    schedulingInterval: 5m
+```
+
+On managed cluster B, create the same object with `ramendr.openshift.io/storageid: powerstore-b`. Keep the class name, `replicationid`, `schedulingInterval`, and `provisioner` identical on both clusters; only the `storageid` label differs between the clusters.
+
+For OpenShift DR to discover and pair the class, the following requirements must be met on both clusters:
+
+- The `ramendr.openshift.io/replicationid` label is required. Without it, the DR cluster operator does not report the class to the hub cluster. Use the same value on both clusters; the examples reuse the `powerstore-async` group replication ID as the replication ID, and any stable value that is common to both clusters serves the purpose.
+- The `ramendr.openshift.io/storageid` label must match the `ramendr.openshift.io/storageid` label of the storage class on the same cluster.
+- The `schedulingInterval` parameter must exactly match `DRPolicy.spec.schedulingInterval`.
+- The `provisioner` must exactly match the provisioner of the storage class.
+
+The class carries no PowerStore parameters: the arrays, remote system, RPO, and accessible topology are configured on the `VolumeGroupReplicationClass` only. Like the `VolumeGroupReplicationClass`, a `VolumeReplicationClass` has immutable `spec.provisioner` and `spec.parameters` fields. Its labels can be updated in place, but to change the scheduling interval, delete and recreate the class.
+
 ### Restricting restored volumes to accessible nodes {#vgrc-restrict-volumes-to-accessible-nodes}
 
 `ramendr.openshift.io/accessibleTopology` is a required `VolumeGroupReplicationClass.spec.parameters` key in this workflow. Despite its `ramendr.openshift.io` name, it is not a Kubernetes label and must not be added to `metadata.labels`.
 
-When OpenShift DR restores a PersistentVolume (PV) from an S3 store during asynchronous DR, it reads this parameter from the replication class that matches the PV storage class, provisioner, storage ID, and scheduling interval, and replaces the restored PV's existing required node affinity with a node selector derived from the parameter. This ensures that a restored PV can be used only by pods on nodes that can access the local storage topology.
+When OpenShift DR restores a PersistentVolume (PV) from an S3 store during asynchronous DR, it reads this parameter from the `VolumeGroupReplicationClass` that matches the PV storage class, provisioner, storage ID, and scheduling interval, and replaces the restored PV's existing required node affinity with a node selector derived from the parameter. This ensures that a restored PV can be used only by pods on nodes that can access the local storage topology.
 
 Do not omit the parameter. If it is absent, its value is an empty array, or every object in the array is empty, OpenShift DR does not change the node affinity of the restored PV. The restored PV then keeps the node affinity of the cluster that hosted the workload previously, which typically does not match the nodes of the peer cluster, and the recovered workload cannot start.
 
@@ -725,16 +772,16 @@ oc --context <managed-cluster-b> get volumegroupreplicationclass powerstore-asyn
 
 An invalid value, including `null` or a JSON object instead of an array, causes the PV restore to fail. Because replication-class parameters are immutable, to correct an invalid or outdated topology value, you must create a new `VolumeGroupReplicationClass` and update the storage-class labels and DR policy.
 
-### Applying the class {#vgrc-apply-class}
+### Applying the classes {#vgrc-apply-class}
 
-Save the manifests as, for example, `cluster-a-vgrc.yaml` and `cluster-b-vgrc.yaml`, and apply them:
+Save the `VolumeGroupReplicationClass` and `VolumeReplicationClass` manifests for each cluster as, for example, `cluster-a-replication-classes.yaml` and `cluster-b-replication-classes.yaml`, and apply them:
 
 ```shell
-oc --context <managed-cluster-a> apply -f cluster-a-vgrc.yaml
-oc --context <managed-cluster-b> apply -f cluster-b-vgrc.yaml
+oc --context <managed-cluster-a> apply -f cluster-a-replication-classes.yaml
+oc --context <managed-cluster-b> apply -f cluster-b-replication-classes.yaml
 ```
 
-Verify the class on both clusters:
+Verify the `VolumeGroupReplicationClass` on both clusters:
 
 ```shell
 oc --context <managed-cluster-a> get volumegroupreplicationclasses
@@ -749,7 +796,26 @@ NAME                    PROVISIONER                  AGE
 powerstore-async-vgrc   csi-powerstore.dellemc.com   2m
 ```
 
+Verify the `VolumeReplicationClass` on both clusters:
+
+```shell
+oc --context <managed-cluster-a> get volumereplicationclasses
+
+oc --context <managed-cluster-b> get volumereplicationclasses
+```
+
+Expected output on each cluster:
+
+```text
+NAME                   PROVISIONER                  AGE
+powerstore-async-vrc   csi-powerstore.dellemc.com   1m
+```
+
+After the DR policy is created, confirm that the classes paired successfully, as described in [Creating a DR policy](#dr-policy).
+
 ### Class parameter reference {#vgrc-parameter-reference}
+
+The following parameters apply to the `VolumeGroupReplicationClass`. The `VolumeReplicationClass` that is required for cluster pairing takes only `schedulingInterval`, whose requirements are identical; see [Creating the VolumeReplicationClass](#vrc-create).
 
 | Parameter | Description |
 | --- | --- |
@@ -1014,7 +1080,7 @@ If the `ramen-dr-cluster-operator` pod repeatedly restarts, see [DR cluster oper
 
 ## Creating a DR policy {#dr-policy}
 
-On the hub cluster, create a `DRPolicy` whose scheduling interval matches the replication class.
+On the hub cluster, create a `DRPolicy` whose scheduling interval matches the replication classes.
 
 You can create and update `DRPolicy` resources from the OpenShift console by using the console's `DRPolicy` custom-resource view, or by applying the YAML shown in this section. The required field values are the same in either method:
 
@@ -1040,6 +1106,21 @@ oc --context <hub-cluster> get drpolicy powerstore-async-policy -o yaml
 ```
 
 Wait for a `Validated` condition with status `True`.
+
+Then confirm that the policy discovered the replication classes on the managed clusters and formed the peer class for the storage class. The peer classes are updated when the policy is validated:
+
+```shell
+oc --context <hub-cluster> get drpolicy powerstore-async-policy \
+  -o jsonpath='{.status.async.peerClasses}'
+```
+
+Expected output:
+
+```text
+[{"replicationID":"powerstore-async","groupreplicationID":"powerstore-async","storageID":["powerstore-a","powerstore-b"],"storageClassName":"powerstore-block","clusterIDs":["<managed-cluster-a-id>","<managed-cluster-b-id>"],"grouping":true}]
+```
+
+The entry for the `powerstore-block` storage class must report the replication ID and the group replication ID of the classes that you created, the storage IDs of both clusters, and `grouping` must be `true`. The `clusterIDs` values identify the two managed clusters. If the output is empty, or if `grouping` is `false` or missing, the replication classes did not pair; see [No matching replication class](#troubleshoot-replication-class). The peer classes must exist before you protect an application, because OpenShift DR passes them to the `VolumeReplicationGroup` resources that it creates for the DRPC.
 
 ## Protecting an application {#protect-app}
 
@@ -1382,9 +1463,13 @@ If the DRPC reports that no `VolumeGroupReplicationClass` is available:
 
 1. Confirm the class `provisioner` is exactly `csi-powerstore.dellemc.com`.
 2. Confirm `schedulingInterval` exactly matches `DRPolicy.spec.schedulingInterval`.
-3. Confirm the storage class and replication class on the same cluster use the same `ramendr.openshift.io/storageid` value.
+3. Confirm the storage class and both replication classes on the same cluster use the same `ramendr.openshift.io/storageid` value.
 4. Confirm the peer clusters use the same `groupreplicationid` value.
 5. Confirm the storage class has the `ramendr.openshift.io/groupreplicationid` label.
+6. Confirm that a `VolumeReplicationClass` exists on both managed clusters, that it carries the `ramendr.openshift.io/replicationid` label, and that the label value is identical on both clusters.
+7. Confirm that the `VolumeReplicationClass` matches the storage class on the same cluster: the same `ramendr.openshift.io/storageid` label value, the same `schedulingInterval` as the DR policy, and the `csi-powerstore.dellemc.com` provisioner.
+
+Without a matching `VolumeReplicationClass` pair, the DR policy cannot form the peer class for the storage class, and `DRPolicy.status.async.peerClasses` remains empty even when the `VolumeGroupReplicationClass` is configured correctly. The application PVCs are then misclassified for VolSync replication: the DRPC stalls at `PROGRESSION=SettingUpVolSyncDest`, and the VRG reports a non-zero VolSync count. To check whether the classes paired, inspect the peer classes of the DR policy as described in [Creating a DR policy](#dr-policy).
 
 ### VolumeGroupReplication remains secondary or not ready {#troubleshoot-vgr-secondary}
 
