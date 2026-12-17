@@ -275,7 +275,7 @@ After the PR-review fixes, the tricluster was rebuilt from scratch (same names a
 
 **Still not validatable without arrays (unchanged):** the driver-side `EnableVolumeReplication` call with the full VRC parameters (nicknevin's domain — his test drove that fix), the companion `vr-<VGR-UID>` resource, VGR reaching `primary`, PowerStore session checks, failover/relocate, and the DryRun limitation note.
 
-**Environment note:** the tricluster was left running with the full DR configuration and protected sample app in place for the next round (real-array testing or the 4.22.14 GA build).
+**Environment note:** after the run, the versitygw S3 buckets and their contents were deleted and the tricluster was destroyed with `destroy_tricluster_parallel.yml` at the maintainer's request. Teardown verified clean: all three API endpoints no longer resolve, no active instances, volumes, VPCs, or security groups remain tagged for the infra IDs, and no cluster S3 buckets remain.
 
 **Still not validatable here:** the driver install and sidecar verification, VGR reaching `primary` and the PowerStore session checks, failover/relocate and failback, the old-site PV issue, and the console flows (no arrays; UI not exercised).
 
