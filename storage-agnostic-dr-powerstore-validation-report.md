@@ -259,6 +259,24 @@ The open PR for the VRC update received a `CHANGES_REQUESTED` review from nickne
 
 **Not revalidated here:** the array-side enablement with the full VRC parameters needs the reviewer's arrays (the 2026-12-16 run had none). The ramen-side mechanics validated in that run — peer-class formation, VRG peer-class propagation, and the storage-class `replicationid` label requirement — are parameter-independent and remain valid; the reviewer's comment was posted against line 718 of the PR, which already included those fixes.
 
+### 2026-12-17 (revalidation): current doc text end-to-end on a fresh tricluster; full-parameter VRC confirmed
+
+After the PR-review fixes, the tricluster was rebuilt from scratch (same names and regions, OCP 4.22.2, catalog still 4.22.12-rhodf, no arrays) and the current guide text was executed end-to-end. This is the first run that required **no workarounds or in-run corrections**: every documented procedure worked as written on the first attempt.
+
+**Validated (pass):**
+
+1. **Operators:** GitOps `gitops-1.22` → v1.22.7 `Succeeded`; ACM 5.0.1 (`release-5.0`, MultiClusterHub Running — one restart cycle during startup churn, then healthy); DF MCO + `odr-hub-operator` CSVs `Succeeded` with GitOps present; CSI Addons/Recipe/Snapshot Controller pins auto-upgrading to 4.22.12-rhodf; OADP 1.6.2 + DPA `Reconciled=True` on both clusters before DRCluster creation.
+2. **S3 and CA flow:** versitygw redeployed on the hub (image pushed from the workstation to the fresh internal registry); the private-CA procedure applied on all three clusters; both DRClusters reached `Available` with `Validated=True` within ~60 s of creation; after the DRPolicy was created, both `ramen-s3-secret-*` secrets appeared in `openshift-dr-system` on both clusters and all `ramen-*`/`vramen-*` policies report `Compliant`.
+3. **Corrected restart command:** the S3 section's `oc delete pod -l app=ramen-hub` restarts the hub operator as documented (pod recreated immediately, startup log shows the configmap merged onto defaults).
+4. **The full-parameter VRC (the PR-review change):** both cluster examples apply cleanly with the seven parameters (`schedulingInterval`, `accessibleTopology`, `sourceArray`, `targetArray`, `remoteSystem`, `replicationMode`, `rpo`); `oc get volumereplicationclasses` matches the documented table; `spec.parameters`/`spec.provisioner` immutability is enforced with the documented messages; the `accessibleTopology` jsonpath verification returns the expected value on both the VGRC and the VRC.
+5. **Peer-class formation with the full-parameter VRC:** `DRPolicy.status.async.peerClasses` formed within 15 s of policy validation with `grouping: true` and every documented field, matching the guide's expected jsonpath output exactly — confirming that the added PowerStore parameters do not affect OpenShift DR's class matching, which still keys on provisioner, `schedulingInterval`, and the labels.
+6. **Application protection:** the Subscription deployed the busybox app via the Placement; the PVC was statically bound to a hand-made PV (no arrays); the VRG received the grouped peer classes at creation and classified the PVC as `Found 1 PVCs targeted for VolRep and 0 targeted for VolSync`; the DRPC labeled the PVC with `ramendr.openshift.io/consistency-group=powerstore-async`; and the `VolumeGroupReplication` was created within 15 s of binding, referencing **both** classes (`volumeGroupReplicationClassName: powerstore-async-vgrc`, `volumeReplicationClassName: powerstore-async-vrc`). With the storage-class `replicationid` label now part of the documented example, the VGR is created without the manual label fix that the 2026-12-16 run needed. It stalls at the expected array boundary (`pvc busybox-pvc is not bound to a CSI PV`).
+7. **S3 uploads and monitoring:** PV/PVC/VRG metadata uploaded to both buckets (verified in versitygw); DRPC reports `Available=True (Deployed)`, `PeerReady=True`, `Protected=False (Error)` — the latter being the array boundary.
+
+**Still not validatable without arrays (unchanged):** the driver-side `EnableVolumeReplication` call with the full VRC parameters (nicknevin's domain — his test drove that fix), the companion `vr-<VGR-UID>` resource, VGR reaching `primary`, PowerStore session checks, failover/relocate, and the DryRun limitation note.
+
+**Environment note:** the tricluster was left running with the full DR configuration and protected sample app in place for the next round (real-array testing or the 4.22.14 GA build).
+
 **Still not validatable here:** the driver install and sidecar verification, VGR reaching `primary` and the PowerStore session checks, failover/relocate and failback, the old-site PV issue, and the console flows (no arrays; UI not exercised).
 
 
