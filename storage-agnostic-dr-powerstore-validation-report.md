@@ -240,6 +240,25 @@ The tricluster was rebuilt from scratch on the same day (3 × OCP 4.22.2, same n
 
 **Post-run cleanup (same day):** after the run, the two versitygw S3 buckets and their contents were deleted, and the tricluster was destroyed with `destroy_tricluster_parallel.yml` (parallel `openshift-install-4.22` destroy from `clusters/tricluster/`). Verified gone: all three API endpoints (DNS no longer resolves), all 18 instances (`terminated`), all VPCs, EBS volumes, load balancers, and the three cluster-tagged image-registry S3 buckets.
 
+### 2026-12-17: PR review (nicknevin) — VRC must carry the full PowerStore parameters; DryRun limitation documented
+
+The open PR for the VRC update received a `CHANGES_REQUESTED` review from nicknevin. He tested the documented minimal `VolumeReplicationClass` (only `schedulingInterval`) against real PowerStore arrays and the group replication failed: the CSI-Addons `volumereplication` controller reported `failed to enable volume replication ... rpc error: code = Internal desc = resource name may not be empty` for a `VolumeReplication` named `vr-17b84253-1f82-4719-8944-d454ecfc3f28`. His assessment: the VRC parameters must be the same as the VGRC parameters except `volumeGroupPrefix`.
+
+**Source-verified (both directions), confirming the review:**
+
+- `kubernetes-csi-addons` `volumegroupreplication_controller.go`: after the driver reports the `VolumeGroupReplicationHandle`, the VGR controller creates a companion `VolumeReplication` named `vr-<VGR-UID>` in the application namespace, owned by the VGR, with `spec.VolumeReplicationClass` = the VGR's `volumeReplicationClassName` and `spec.DataSource` = the VGR itself.
+- `volumereplication_controller.go`: for a `VolumeGroupReplication` data source, the VR controller resolves `vgrc.Spec.VolumeGroupReplicationHandle` and sends it, with the **VRC's parameters**, in the `EnableVolumeReplication` call. The VRC parameters therefore reach the driver in the supported group flow — the "required only for pairing / never used to replicate data" framing in the guide was wrong.
+- Dell `csi-powerstore` `pkg/controller/csiaddons_replication.go`: `EnableVolumeReplication` hard-requires `replication.storage.dell.com/remoteSystem`, and the volume-group path reads `sourceArray`, `targetArray`, `rpo`, and `replicationMode` from the same parameter map; async mode requires a non-zero RPO. `volumeGroupPrefix` is read only by the per-volume path (with a driver default), so it stays VGRC-only — exactly as the reviewer suggested.
+
+**Guide changes (this entry):**
+
+1. The VRC examples on both managed clusters now carry the same parameters as the VGRC minus `volumeGroupPrefix` (`schedulingInterval`, `accessibleTopology`, `sourceArray`, `targetArray`, `remoteSystem`, `replicationMode`, `rpo`), with the local and remote array values reversed on cluster B.
+2. The "never used to replicate data", "carries no PowerStore parameters", "takes only `schedulingInterval`", and "no per-volume `VolumeReplication` resources are created" claims were removed or corrected everywhere (TP summary, chapter intro, storage-class Important box, VRC section, parameter reference). The VRC section now documents both roles (pairing + array-side group enablement) and the companion `vr-<VGR-UID>` resource, and the parameter reference states that all parameters except `volumeGroupPrefix` apply to both classes.
+3. The VRC section's Important box now documents the failure symptom of a minimal VRC with real arrays (`EnableVolumeReplication` errors such as `resource name may not be empty`, VGR never reaching `primary`), per the review.
+4. Per maintainer instruction, the guide now notes that the ODF 4.22 Technology Preview **DryRun mode for testing failover** (`spec.dryRun: true` on the DRPC) does not work with Dell PowerStore: a bullet in the Technology Preview summary and a Note in "Performing DR operations".
+
+**Not revalidated here:** the array-side enablement with the full VRC parameters needs the reviewer's arrays (the 2026-12-16 run had none). The ramen-side mechanics validated in that run — peer-class formation, VRG peer-class propagation, and the storage-class `replicationid` label requirement — are parameter-independent and remain valid; the reviewer's comment was posted against line 718 of the PR, which already included those fixes.
+
 **Still not validatable here:** the driver install and sidecar verification, VGR reaching `primary` and the PowerStore session checks, failover/relocate and failback, the old-site PV issue, and the console flows (no arrays; UI not exercised).
 
 
